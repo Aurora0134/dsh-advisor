@@ -68,7 +68,7 @@ DSH 的会话日志事件类型是构建时白名单（`KNOWN_SESSION_EVENT_TYPE
 
 偏好存在同一个插件存储域的 global 槽里，只有一条 `{ mode, updatedAt }` 记录；Config 的 `mode` 是它的默认值。读取时存储优先，没有存储记录时用 Config。Remote 的 `advisor/getMode`（零参）读，`advisor/setMode` 写；`getSelection` 返回的 `mode` 也是这条生效值，所有读者看到同一个模式。
 
-切换不重启宿主：`apply` 把与模式相关的那一半（`advisor` 工具与提示词 section，或两个审阅钩子）挂在自己的 `ctx.plugin({ name, apply })` fiber 里。偏好变化时先 `dispose()` 旧 fiber，等它卸载完成再挂新 fiber；模式相关的注册随之整体消失或出现，不会重复叠加。旧 fiber 卸载时会中止它启动的、尚未完成的顾问调用，换代前留下的结论不再写进审阅行。
+切换不重启宿主：`apply` 把与模式相关的那一半（`advisor` 工具与提示词 section，或两个审阅钩子）挂在自己的 `ctx.plugin({ name, apply })` fiber 里。偏好变化时先 `dispose()` 旧 fiber，等它卸载完成再挂新 fiber；模式相关的注册随之整体消失或出现，不会重复叠加。旧 fiber 卸载时会中止它启动的、尚未完成的定期审阅，换代前留下的结论不再写进审阅行；按需咨询的调用由工具自己跑完，不受切换影响。切换失败时 `setMode` 返回错误而不是报成功，设置行因此不会显示一个并没有生效的模式。
 
 ### 3.5 前端
 

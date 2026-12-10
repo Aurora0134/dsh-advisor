@@ -130,6 +130,10 @@ export function apply(ctx, config) {
 
     let modeFiber;
     let requestedMode;
+    // The mode whose half is installed right now. `requestedMode` alone cannot answer that: a
+    // switch that failed leaves the request standing with nothing mounted, and the retry that
+    // follows must be allowed to try again rather than be told it is already done.
+    let inForceMode;
     let modeQueue = Promise.resolve();
 
     /** Mount the half for one mode in its own fiber; a failure costs that half, not the plugin. */
@@ -154,36 +158,41 @@ export function apply(ctx, config) {
      */
     const switchMode = (mode) => {
         if (mode !== 'tool' && mode !== 'proactive') return modeQueue;
-        if (mode === requestedMode) return modeQueue;
+        if (mode === requestedMode && inForceMode === mode) return modeQueue;
         requestedMode = mode;
-        modeQueue = modeQueue
-            .then(async () => {
-                const previous = modeFiber;
-                modeFiber = undefined;
-                if (previous !== undefined) {
-                    try {
-                        await previous.dispose();
-                    } catch (error) {
-                        logger?.warn?.('advisor: the previous advisor mode could not be released: ' + messageOf(error));
-                    }
-                }
-                // A newer request arrived while the old half was unloading; that request owns the
-                // next mount, so this one must not mount a stale mode.
-                if (requestedMode !== mode) return;
-                const mounting = mountMode(mode);
-                if (mounting === undefined) return;
+        const run = modeQueue.then(async () => {
+            const previous = modeFiber;
+            modeFiber = undefined;
+            inForceMode = undefined;
+            if (previous !== undefined) {
                 try {
-                    // The fiber is thenable: waiting for it means the answer to the write leaves
-                    // the new half installed, not merely scheduled.
-                    await mounting;
+                    await previous.dispose();
                 } catch (error) {
-                    logger?.warn?.('advisor: the ' + mode + ' mode did not start cleanly: ' + messageOf(error));
+                    logger?.warn?.('advisor: the previous advisor mode could not be released: ' + messageOf(error));
                 }
-            })
-            .catch((error) => {
-                logger?.warn?.('advisor: switching the advisor mode failed: ' + messageOf(error));
-            });
-        return modeQueue;
+            }
+            // A newer request arrived while the old half was unloading; that request owns the
+            // next mount, so this one must not mount a stale mode.
+            if (requestedMode !== mode) return;
+            const mounting = mountMode(mode);
+            // Half a plugin is not a switch: say so instead of answering as if the mode were in
+            // force, so the caller can leave its control where the user found it.
+            if (mounting === undefined) throw new Error('the ' + mode + ' mode could not be mounted');
+            try {
+                // The fiber is thenable: waiting for it means the answer to the write leaves
+                // the new half installed, not merely scheduled.
+                await mounting;
+            } catch (error) {
+                throw new Error('the ' + mode + ' mode did not start cleanly: ' + messageOf(error));
+            }
+            inForceMode = mode;
+        });
+        // The queue itself never carries a rejection - one failed switch must not stop the next
+        // one - while the caller still receives the failure.
+        modeQueue = run.catch((error) => {
+            logger?.warn?.('advisor: switching the advisor mode failed: ' + messageOf(error));
+        });
+        return run;
     };
 
     state.selections = createAdvisorState({
@@ -198,7 +207,7 @@ export function apply(ctx, config) {
     // storage open and switches modes through the same queue, so startup and a live write take
     // exactly one path.
     requestedMode = settings.mode;
-    mountMode(settings.mode);
+    if (mountMode(settings.mode) !== undefined) inForceMode = settings.mode;
 
     try {
         registerRemoteService(ctx, logger, state);
@@ -375,24 +384,32 @@ function registerReviewHook(ctx, logger, state) {
  * @param {object} state the plugin's mutable state
  * @param {object} agent the agent whose work is reviewed
  * @param {'mid'|'final'} kind which review prompt to use
- * @param {AbortSignal | undefined} signal the turn's cancellation signal
+ * @param {{ signal: AbortSignal | undefined, release: Function }} combined the composed signal,
+ *   and the way to release what composing it took
  * @returns {Promise<void>}
  */
-async function review(ctx, logger, state, agent, kind, signal) {
+async function review(ctx, logger, state, agent, kind, combined) {
+    const signals = combined ?? { signal: undefined, release: () => {} };
     const sessionId = agent.session.id;
     // The pre-delivery review is the one that must happen: when a periodic review is still running
     // it waits for that call and then reads the finished work. A periodic review is opportunistic,
     // so it stands down while anything else is in flight and never queues up behind it.
     const running = state.inFlight.get(sessionId);
-    if (running !== undefined && (kind === 'mid' || running.kind === 'final')) return;
+    if (running !== undefined && (kind === 'mid' || running.kind === 'final')) {
+        signals.release();
+        return;
+    }
     const pending = (running === undefined ? Promise.resolve() : running.promise).then(() =>
-        runReview(ctx, logger, state, agent, kind, signal));
+        runReview(ctx, logger, state, agent, kind, signals.signal));
     const entry = { kind, promise: pending };
     state.inFlight.set(sessionId, entry);
     try {
         await pending;
     } finally {
         if (state.inFlight.get(sessionId) === entry) state.inFlight.delete(sessionId);
+        // The call this review composed a signal for is over, so its listeners come off the
+        // sources now instead of piling up on the mode's lifetime signal.
+        signals.release();
     }
 }
 
@@ -875,20 +892,22 @@ function requireSessionId(sessionId, RemoteError, method) {
 
 /**
  * One signal that aborts when either the turn is cancelled or the mode that started the work is
- * disposed. `AbortSignal.any` is the right primitive when the runtime has it; the manual fallback
- * keeps the same guarantee on a runtime that predates it, so a disposed half always aborts its
- * call instead of letting it run to the timeout.
+ * disposed. `AbortSignal.any` is the primitive whenever the runtime has it; the manual fallback
+ * keeps the same guarantee on a runtime that predates it, and hands back a release function so
+ * the listeners it added to the sources do not outlive the call that needed them.
  *
  * @param {AbortSignal | undefined} first the turn's signal
  * @param {AbortSignal} second the mode half's lifetime signal
- * @returns {AbortSignal | undefined}
+ * @returns {{ signal: AbortSignal | undefined, release: () => void }} the composed signal, and the
+ *   way to take the fallback's listeners off again
  */
 function combineAbortSignals(first, second) {
-    if (first === undefined || first === null) return second;
-    if (second === undefined || second === null) return first;
+    const nothingToRelease = () => {};
+    if (first === undefined || first === null) return { signal: second, release: nothingToRelease };
+    if (second === undefined || second === null) return { signal: first, release: nothingToRelease };
     try {
         if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
-            return AbortSignal.any([first, second]);
+            return { signal: AbortSignal.any([first, second]), release: nothingToRelease };
         }
     } catch {
         /* fall through to the manual composition */
@@ -904,12 +923,12 @@ function combineAbortSignals(first, second) {
         return () => source.removeEventListener('abort', onAbort);
     };
     const stops = [forward(first), forward(second)];
-    const stopAll = () => {
+    const release = () => {
         for (const stop of stops.splice(0)) stop();
     };
-    if (controller.signal.aborted) stopAll();
-    else controller.signal.addEventListener('abort', stopAll, { once: true });
-    return controller.signal;
+    if (controller.signal.aborted) release();
+    else controller.signal.addEventListener('abort', release, { once: true });
+    return { signal: controller.signal, release };
 }
 
 /** Whether this work was stopped because the mode that started it was replaced. */

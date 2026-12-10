@@ -1,0 +1,56 @@
+{
+  "name": "@aurora0/dsh-advisor",
+  "version": "0.1.0",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "author": "Aurora0134",
+  "description": "A second model reviews the work in progress and advises the main model.",
+  "homepage": "https://github.com/Aurora0134/dsh-advisor#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aurora0134/dsh-advisor.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Aurora0134/dsh-advisor/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "plugin",
+    "advisor"
+  ],
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "host/*.js",
+    "client.js",
+    "client.*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "DESIGN.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

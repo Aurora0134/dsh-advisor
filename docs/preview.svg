@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <rect width="640" height="300" fill="#e9eff7"/>
+
+  <!-- The main model, working in its own context. -->
+  <rect x="32" y="48" width="216" height="204" rx="18" fill="#f7fafc" stroke="#8fa2b6" stroke-width="2"/>
+  <circle cx="60" cy="76" r="10" fill="#3a77ad"/>
+  <rect x="82" y="70" width="104" height="12" rx="6" fill="#ccd9e8"/>
+  <rect x="56" y="106" width="168" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="56" y="124" width="140" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="56" y="142" width="156" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="56" y="160" width="96" height="8" rx="4" fill="#d8e3ef"/>
+  <rect x="52" y="188" width="176" height="44" rx="12" fill="#e6edf6" stroke="#adbdcf" stroke-width="2"/>
+  <path d="M66 200 L74 208 L66 216" fill="none" stroke="#5d7a94" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="88" y="204" width="110" height="8" rx="4" fill="#c0cfdf"/>
+
+  <!-- The second model, reading the same transcript on its own call. -->
+  <rect x="392" y="48" width="216" height="204" rx="18" fill="#f5f9fc" stroke="#8fa2b6" stroke-width="2"/>
+  <circle cx="420" cy="76" r="9" fill="none" stroke="#46586e" stroke-width="2.5"/>
+  <path d="M426.5 82.5 L434 90" fill="none" stroke="#46586e" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="446" y="70" width="104" height="12" rx="6" fill="#ccd9e8"/>
+  <rect x="416" y="106" width="168" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="416" y="124" width="132" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="416" y="142" width="152" height="8" rx="4" fill="#c8d5e4"/>
+  <rect x="412" y="196" width="132" height="34" rx="10" fill="#eaf1f7" stroke="#7f93a8" stroke-width="2"/>
+  <path d="M424 230 L436 230 L420 241 Z" fill="#eaf1f7" stroke="#7f93a8" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="426" y="206" width="90" height="5" rx="2.5" fill="#b7c8d9"/>
+  <rect x="426" y="216" width="64" height="5" rx="2.5" fill="#b7c8d9"/>
+  <circle cx="574" cy="213" r="14" fill="#dfeaf3" stroke="#7f93a8" stroke-width="2"/>
+  <path d="M568 213 L572 218 L580 207" fill="none" stroke="#46627a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- The transcript goes out; the advice comes back. -->
+  <path d="M254 104 L372 104" fill="none" stroke="#55677d" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M386 104 L370 95 L370 113 Z" fill="#55677d"/>
+  <rect x="304" y="60" width="34" height="42" rx="4" fill="#f2f6fa" stroke="#8fa2b6" stroke-width="2"/>
+  <rect x="310" y="70" width="22" height="3" rx="1.5" fill="#c3d1e0"/>
+  <rect x="310" y="79" width="16" height="3" rx="1.5" fill="#c3d1e0"/>
+  <rect x="310" y="88" width="20" height="3" rx="1.5" fill="#c3d1e0"/>
+
+  <path d="M384 212 L266 212" fill="none" stroke="#55677d" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M254 212 L270 203 L270 221 Z" fill="#55677d"/>
+</svg>

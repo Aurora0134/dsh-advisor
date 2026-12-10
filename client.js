@@ -1125,25 +1125,8 @@ window.__ModuleLoader__.load({
       
           React.useEffect(() => {
             if (typeof sessionId !== 'string' || sessionId === '') return undefined
-            let live = true
             void load()
-            let off
-            try {
-              off = ctx.remote.$on('advisor/changed', () => {
-                if (live) void load()
-              })
-            } catch {
-              off = undefined
-            }
-            return () => {
-              live = false
-              if (typeof off !== 'function') return
-              try {
-                off()
-              } catch {
-                // A closed connection already dropped the subscription.
-              }
-            }
+            return undefined
           }, [load, sessionId])
       
           if (typeof sessionId !== 'string' || sessionId === '') return null

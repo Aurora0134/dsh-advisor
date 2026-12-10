@@ -1140,6 +1140,8 @@ window.__ModuleLoader__.load({
               // turning it off leaves the chosen model where it is.
               await callAdvisor(ctx, 'setEnabled', { sessionId, enabled: !enabled })
               await load()
+              // The header pill reads the same flag; it is told rather than kept polling.
+              if (shared.advisorState !== undefined) shared.advisorState.publish(sessionId)
             } catch (failure) {
               console.error('[advisor] switch failed', failure)
               setError(t('hero.switchFailed'))
@@ -1197,6 +1199,159 @@ window.__ModuleLoader__.load({
             }, (props) => h(Boundary, null, h(HeroSwitch, props)))
           } catch (failure) {
             console.error('[advisor] hero switch registration failed', failure)
+            return () => {}
+          }
+        })
+      }
+
+      return { locale, mount }
+    })()
+
+    /** One Client part, kept in its own scope so its helpers stay private. */
+    const headerBadge = (() => {
+      /**
+       * The Advisor pill beside a Session's mode label.
+       *
+       * One entry in `conversation.session.header.actions`, ordered one step after the
+       * agent-preset label so it reads as that label's right-hand neighbour rather than a
+       * separate action. It is status, not a control: the header reports what a Session runs,
+       * the switch that writes the flag lives on the New Session row, and a second switch here
+       * would give the mode two writers.
+       *
+       * The pill borrows the preset label's height, tokens and row-width breakpoint, because
+       * both are passive chrome in a row the title also needs.
+       */
+
+      /** Copy owned by this part; `client.js` merges every part's dictionary. */
+      const locale = {
+        zh: {
+          'header.badge': '顾问',
+          'header.badgeHint': '顾问模式已开启：另一个模型会审阅当前工作并给出建议。',
+        },
+        en: {
+          'header.badge': 'Advisor',
+          'header.badgeHint': 'Advisor mode is on: a second model reviews the work in progress and advises the main model.',
+        },
+      }
+
+      const SLOT = 'conversation.session.header.actions'
+      const ENTRY_ID = 'advisor-badge'
+
+      /**
+       * One step after the agent-preset label. The row sorts ascending, the label takes `-10`,
+       * and the shipped actions take `0` and above, so `-9` lands directly to its right.
+       */
+      const ORDER = -9
+      const STYLE_ATTR = 'dsh-advisor-header-badge'
+
+      const CSS = `
+      .dsh-advisor-badge{box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;flex:none;height:22px;max-width:180px;padding:0 8px 0 6px;border-radius:var(--dsw-radius-xs);background:var(--dsw-alias-fill-tsp-secondary);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .dsh-advisor-badge svg{display:block;flex:none;color:var(--dsw-alias-brand-primary)}
+      @container (max-width:540px){.dsh-advisor-badge{display:none}}
+      `
+
+      /**
+       * Install this part's stylesheet once for the plugin's lifetime.
+       * @param ctx - Client plugin context.
+       */
+      function installStyles(ctx) {
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const selector = `style[data-plugin-css="${STYLE_ATTR}"]`
+          if (document.querySelector(selector) !== null) return undefined
+          const tag = document.createElement('style')
+          tag.dataset.plugin = STYLE_ATTR
+          tag.dataset.pluginCss = STYLE_ATTR
+          tag.textContent = CSS
+          document.head.appendChild(tag)
+          return () => {
+            tag.remove()
+          }
+        }, 'advisor: header badge styles')
+      }
+
+      /**
+       * Mount the Advisor pill into the Session header's action row.
+       * @param ctx - Client plugin context.
+       * @param shared - Cross-part helpers supplied by `client.js`.
+       */
+      function mount(ctx, shared) {
+        const { React, h } = shared
+        const fallbackT = shared.t
+        const advisorState = shared.advisorState
+        const NS = shared.NS
+
+        /** The pill itself, rendered only while this Session's advisor mode is on. */
+        function HeaderBadge(props) {
+          const t = typeof props.t === 'function' ? props.t : fallbackT
+          const sessionId = props.sessionId
+          const [enabled, setEnabled] = React.useState(false)
+
+          const load = React.useCallback(async () => {
+            if (typeof sessionId !== 'string' || sessionId === '') return
+            try {
+              const value = await callAdvisor(ctx, 'getSelection', { sessionId })
+              if (value === null || typeof value !== 'object') return
+              // The flag alone decides the pill. A Session whose mode is on but that has no
+              // advisor model yet is a valid state - the Host may still resolve the default -
+              // and the pill is not the place to explain the difference.
+              setEnabled(value.enabled === true)
+            } catch {
+              // The Host half may not be mounted yet; the pill stays away until it is.
+            }
+          }, [sessionId])
+
+          React.useEffect(() => {
+            void load()
+            // The switch that writes this flag is another part of this same plugin, so the two
+            // stay in step through a client-local signal instead of a Host round trip.
+            if (advisorState === undefined || typeof advisorState.subscribe !== 'function') return undefined
+            return advisorState.subscribe((changed) => {
+              if (typeof changed === 'string' && changed !== sessionId) return
+              void load()
+            })
+          }, [load, sessionId])
+
+          if (typeof sessionId !== 'string' || sessionId === '') return null
+          if (!enabled) return null
+
+          return h('span', { className: 'dsh-advisor-badge', title: t('header.badgeHint') },
+            // A speech bubble holding a spark: a second voice with something to add. Drawn from
+            // the same 16-unit grid and 1.2 stroke the header's own icons use, so it reads as
+            // chrome at 14px.
+            h('svg', {
+              viewBox: '0 0 16 16',
+              width: 14,
+              height: 14,
+              'aria-hidden': 'true',
+              focusable: 'false',
+              fill: 'none',
+            },
+              h('path', {
+                d: 'M3.1 2.6h9.8a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H6.6L5.2 12.5 3.8 10.6H3.1a1.5 1.5 0 0 1-1.5-1.5v-5a1.5 1.5 0 0 1 1.5-1.5Z',
+                stroke: 'currentColor',
+                strokeWidth: 1.2,
+                strokeLinejoin: 'round',
+              }),
+              h('path', {
+                d: 'M8 4.4 8.78 5.72 10.1 6.5 8.78 7.28 8 8.6 7.22 7.28 5.9 6.5 7.22 5.72Z',
+                fill: 'currentColor',
+              })),
+            h('span', null, t('header.badge')))
+        }
+
+        installStyles(ctx)
+
+        ctx.slots.inject(SLOT, () => {
+          try {
+            return ctx.slots.register({
+              name: SLOT,
+              id: ENTRY_ID,
+              order: ORDER,
+              locale: NS,
+            }, (props) => h(HeaderBadge, props))
+          } catch (failure) {
+            console.error('[advisor] header badge registration failed', failure)
             return () => {}
           }
         })
@@ -1999,6 +2154,7 @@ window.__ModuleLoader__.load({
         const parts = [
           { id: 'advisor-row', ...advisorRow },
           { id: 'hero-switch', ...heroSwitch },
+          { id: 'header-badge', ...headerBadge },
           { id: 'review-row', ...reviewRow },
           { id: 'settings-mode-row', ...settingsModeRow },
         ]
@@ -2012,7 +2168,44 @@ window.__ModuleLoader__.load({
           console.warn('[dsh-advisor] locale registration failed; visible text falls back to keys:', error)
         }
 
-        const shared = { React, h: React.createElement, NS, t }
+        /**
+         * Client-local signal for the pieces of advisor state this plugin writes itself.
+         *
+         * The Host answers state reads per call and publishes nothing, so a part that changes
+         * the mode tells its siblings directly: the Session-header pill has no other way to
+         * learn that the switch on the New Session row was just flipped.
+         */
+        const advisorState = (() => {
+          const listeners = new Set()
+          return {
+            /**
+             * Listen for a published change.
+             * @param listener - called with the Session id the change belongs to, when known.
+             * @returns the unsubscribe function.
+             */
+            subscribe(listener) {
+              listeners.add(listener)
+              return () => {
+                listeners.delete(listener)
+              }
+            },
+            /**
+             * Tell every listener that advisor state moved.
+             * @param sessionId - the Session whose state changed; absent for all Sessions.
+             */
+            publish(sessionId) {
+              for (const listener of [...listeners]) {
+                try {
+                  listener(sessionId)
+                } catch (error) {
+                  console.warn('[dsh-advisor] an advisor state listener failed:', error)
+                }
+              }
+            },
+          }
+        })()
+
+        const shared = { React, h: React.createElement, NS, t, advisorState }
         const mountAll = (scope) => {
           for (const part of parts) {
             if (typeof part.mount !== 'function') continue

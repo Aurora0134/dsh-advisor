@@ -74,12 +74,15 @@ DSH 的会话日志事件类型是构建时白名单（`KNOWN_SESSION_EVENT_TYPE
 
 | 位置 | 插槽 | 参照 |
 |---|---|---|
+| 会话头部、模式文字右侧的顾问徽标 | `conversation.session.header.actions`（id `advisor-badge`，order -9） | `dsh-client-ui-agent-preset` 的 `AgentPresetLabel`（order -10） |
 | 模型菜单里的顾问行 | `conversation.input.model.options` | `dsh-client-ui-agent-team` 的 `TeamModeToggle` |
 | 新会话行、创造模式右侧的开关 | `conversation.hero.options` | `dsh-creator-overlay` 的 `CreationSwitch` |
 | 定期审阅在对话流里的行 | `conversation.chat.turnTail` | 每个 Turn 尾部一个条目 |
 | 设置页的顾问触发行 | `settings.general.item`（id `advisor-mode`，order 18） | `dsh-client-locale` 的 `LanguageRow` 与 `dsh-client-ui-theme` 的 `AppearanceRow` |
 
 官方插槽提供 `{ locked, dismiss, reportFailure }`，没有子菜单原语。顾问行自带两级飞出菜单，在插件组件内部实现，不修改官方组件。
+
+**头部徽标是状态，不是控件。** 会话头部的那一行是「这个会话在跑什么」的汇报面，官方的模式文字本身只读；开关放在新会话行，模型放在模型菜单，头部再放一个开关会让模式有两个写入方。因此徽标只反映状态：顾问模式开启时出现，关闭时不渲染，点击不做任何事，悬停给出说明。它注册进同一个 list 插槽，排在模式文字之后一位，因此永远贴着模式文字显示，不需要改官方组件。排版沿用模式文字的规格（22px 高、12px 字号、同一档填充色），并在同一断点（行宽 540px 以下）让位，因为两者都是标题行里的被动装饰。徽标与 hero 开关分属两个部件，开关写成功之后由插件内部的客户端信号通知徽标重读，不经过 Host 往返，也不依赖 Host 发布事件——Host 没有这类事件。
 
 顾问行的排版跟随同一菜单里的官方行：官方两级根行是 34px 高、左右 8px、13px/20px、字重 400，模型行是 13px/18px。插件行用 13px/20px 与根行对齐，类名与配色保持插件自己的。
 
@@ -195,6 +198,7 @@ icon.svg
 9. 顾问模式开启但没有可用顾问模型（会话未选、也没有配置 `defaultAdvisor`）时不发起审阅，也不报错。
 10. 会话内选择与全局默认互不干扰。
 11. 在「设置 → 通用 → 顾问触发」切换后立即生效，不需要重启：选「按需咨询」时 `advisor` 工具可用；选「定期审阅」时工具与提示词 section 消失，定期审阅开始。
+12. 顾问模式开启的会话，头部模式文字右侧显示「顾问」徽标；模式关闭的会话不显示；在新会话行开关上切换后，徽标无需刷新页面即跟着出现或消失。
 
 ## 11. 已知限制
 

@@ -44,6 +44,9 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
     let table;
     let domain;
     let degraded = false;
+    // Sessions written while the domain was still opening: their records exist only in memory, so
+    // the read that follows must not overwrite them and the medium must receive them afterwards.
+    const writtenBeforeOpen = new Set();
     // The effective trigger mode: the stored preference once it is read, the Config default
     // before that. `modeDirty` means a write happened before the domain was open, and that write
     // must not be overwritten by the value the open is about to read.
@@ -114,7 +117,10 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             const opened = await storageCtx.storageDomain.open(spec);
             domain = opened;
             table = opened.table(SELECTION_TABLE);
-            for (const [sessionId, record] of table.entries()) memory.set(sessionId, record);
+            for (const [sessionId, record] of table.entries()) {
+                if (writtenBeforeOpen.has(sessionId)) continue;
+                memory.set(sessionId, record);
+            }
             const storedMode = storedModeOf(opened.global.get());
             if (!modeDirty && storedMode !== undefined && storedMode !== mode) {
                 mode = storedMode;
@@ -126,6 +132,18 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             // read above, so the stored value agrees with the mode this run already runs on. The
             // open is not "ready" until that write has landed.
             if (modeDirty) await persistMode();
+            // A session toggled while the domain was still opening is only in memory: land it now,
+            // after the read above, so the medium agrees with the state this run already shows.
+            for (const sessionId of writtenBeforeOpen) {
+                const record = memory.get(sessionId);
+                if (record === undefined) continue;
+                try {
+                    await table.put(sessionId, record);
+                } catch (error) {
+                    logger?.warn?.('advisor: this session\'s advisor state could not be saved: ' + messageOf(error));
+                }
+            }
+            writtenBeforeOpen.clear();
         } catch (error) {
             degrade(messageOf(error));
         } finally {
@@ -189,7 +207,10 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
     /** Keep a record in the in-memory copy and, when the domain is open, on disk. */
     const save = async (sessionId, record) => {
         memory.set(sessionId, record);
-        if (table === undefined) return;
+        if (table === undefined) {
+            writtenBeforeOpen.add(sessionId);
+            return;
+        }
         try {
             await table.put(sessionId, record);
         } catch (error) {

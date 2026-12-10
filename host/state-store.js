@@ -66,25 +66,22 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
         );
     };
 
-    /** Tell the caller the effective mode changed, containing whatever the switch does. */
+    /** Tell the caller the effective mode changed; a failure reaches whoever asked for the switch. */
     const notifyMode = (next) => {
         if (typeof onModeChange !== 'function') return Promise.resolve();
         try {
-            return Promise.resolve(onModeChange(next)).catch((error) => {
-                logger?.warn?.('advisor: the trigger mode could not be applied: ' + messageOf(error));
-            });
+            return Promise.resolve(onModeChange(next));
         } catch (error) {
-            logger?.warn?.('advisor: the trigger mode could not be applied: ' + messageOf(error));
-            return Promise.resolve();
+            return Promise.reject(error);
         }
     };
 
     /** Write the effective mode to the domain; failure leaves the in-memory value in charge. */
     const persistMode = async () => {
-        const open = domain;
-        if (open === undefined) return;
+        const opened = domain;
+        if (opened === undefined) return;
         try {
-            await open.global.set({ mode, updatedAt: Date.now() });
+            await opened.global.set({ mode, updatedAt: Date.now() });
         } catch (error) {
             logger?.warn?.('advisor: the trigger mode could not be saved: ' + messageOf(error));
         }
@@ -125,8 +122,11 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             if (!modeDirty && storedMode !== undefined && storedMode !== mode) {
                 mode = storedMode;
                 // Wait for the switch, so `ready()` means the stored preference is not merely
-                // remembered but already in force.
-                await notifyMode(storedMode);
+                // remembered but already in force. A switch that fails here is logged rather than
+                // raised: a stored preference that could not be applied must not cost the store.
+                await notifyMode(storedMode).catch((error) => {
+                    logger?.warn?.('advisor: the stored trigger mode could not be applied: ' + messageOf(error));
+                });
             }
             // A write that raced the open has not reached the medium yet: land it now, after the
             // read above, so the stored value agrees with the mode this run already runs on. The
@@ -229,7 +229,7 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             if (!record.enabled) return undefined;
             return resolveChoice(record) ?? undefined;
         },
-        /** The session's own choice, without the configured default: null means "none". */
+        /** The model this session resolves to: its own choice, else the configured default. */
         read(sessionId) {
             return resolveChoice(recordOf(sessionId));
         },

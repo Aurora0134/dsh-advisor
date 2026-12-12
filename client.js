@@ -1365,13 +1365,14 @@ window.__ModuleLoader__.load({
         const portal = shared.portal
         /** How often the header asks what the advisor is doing while work is in progress. */
         const POLL_MS = 2500
-        /** Reads after the Turn stopped, for the pre-delivery review that starts as it ends. */
-        const TRAILING_READS = 3
-        const TRAILING_MS = 4000
+        /** Misses in a row after which the runs are forgotten, so an idle Session stops asking. */
+        const FAILURES_BEFORE_IDLE = 3
         /** How many reviews the panel lists, newest first. */
         const PANEL_ROWS = 5
         const modelNames = createModelNames(ctx)
         const useLayoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+        /** The panel previews an advice line; the shared helper keeps the cut in one place. */
+        const previewOf = (text) => shared.preview(text, 60)
 
         /**
          * Read one run out of an untrusted activity answer.
@@ -1392,11 +1393,14 @@ window.__ModuleLoader__.load({
          */
         function readActivity(value) {
           if (value === null || typeof value !== 'object') {
-            return { reviewing: null, consulting: null, lastReviewAt: null }
+            return { reviewing: null, consulting: null, pending: false, lastReviewAt: null }
           }
           return {
             reviewing: readRun(value.reviewing),
             consulting: readRun(value.consulting),
+            // Work the Host has accepted but not started: a pre-delivery review queued behind a
+            // periodic one. Without it the Session looks idle in the gap before it starts.
+            pending: value.pending === true,
             lastReviewAt: Number.isFinite(value.lastReviewAt) ? value.lastReviewAt : null,
           }
         }
@@ -1413,6 +1417,7 @@ window.__ModuleLoader__.load({
             : other !== null && one.kind === other.kind && one.startedAt === other.startedAt
           return same(left.reviewing, right.reviewing)
             && same(left.consulting, right.consulting)
+            && left.pending === right.pending
             && left.lastReviewAt === right.lastReviewAt
         }
 
@@ -1458,20 +1463,6 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * First meaningful line of an advice text, trimmed for a one-line preview.
-         * @param text - the advice.
-         * @returns the preview, empty when the text has no words.
-         */
-        function previewOf(text) {
-          if (typeof text !== 'string') return ''
-          for (const line of text.split('\n')) {
-            const trimmed = line.replace(/[*_`#>]/gu, '').trim()
-            if (trimmed !== '') return trimmed.length > 60 ? trimmed.slice(0, 59) + '…' : trimmed
-          }
-          return ''
-        }
-
-        /**
          * Put the panel under its pill and keep it inside the viewport.
          *
          * The header clips overflow, so the panel is portalled and placed against the pill's own
@@ -1503,7 +1494,6 @@ window.__ModuleLoader__.load({
           let value
           let inflight
           return {
-            peek: () => value,
             load() {
               if (value !== undefined) return Promise.resolve(value)
               if (inflight !== undefined) return inflight
@@ -1578,6 +1568,8 @@ window.__ModuleLoader__.load({
           const t = typeof props.t === 'function' ? props.t : fallbackT
           const sessionId = props.sessionId
           const [enabled, setEnabled] = React.useState(false)
+          /** The panel's id, so the trigger can point at what it opens. */
+          const panelId = 'dsh-advisor-panel-' + (typeof sessionId === 'string' ? sessionId : 'session')
           const [mode, setMode] = React.useState(undefined)
           const [selection, setSelection] = React.useState(undefined)
           const [catalog, setCatalog] = React.useState(undefined)
@@ -1591,8 +1583,8 @@ window.__ModuleLoader__.load({
           /** The newest review instant already accounted for; the first reading only primes it. */
           const primedRef = React.useRef(false)
           const seenRef = React.useRef(null)
-          /** Whether the Session was running, so the trailing reads belong to this Turn. */
-          const trailingRef = React.useRef(false)
+          /** Activity reads that failed in a row, so a silent Host cannot hold the timer open. */
+          const failuresRef = React.useRef(0)
           const badgeRef = React.useRef(null)
           const panelRef = React.useRef(null)
           const running = useRunningStatus(props)
@@ -1630,6 +1622,7 @@ window.__ModuleLoader__.load({
 
           /** Take one activity answer: publish it, and follow a review that just landed. */
           const applyActivity = React.useCallback((value) => {
+            failuresRef.current = 0
             const next = readActivity(value)
             const previous = activityRef.current
             if (previous === null || !sameActivity(previous, next)) {
@@ -1637,15 +1630,15 @@ window.__ModuleLoader__.load({
               setActivity(next)
             }
             const stamp = next.lastReviewAt
-            if (stamp === null) return
             // The first reading only says where the list currently ends; it must not read as a
-            // review that arrived while the page was opening.
+            // review that arrived while the page was opening. A Session with no reviews primes
+            // with null, so the first review it ever gets still counts as new.
             if (!primedRef.current) {
               primedRef.current = true
               seenRef.current = stamp
               return
             }
-            if (seenRef.current === stamp) return
+            if (stamp === null || seenRef.current === stamp) return
             seenRef.current = stamp
             void feed.refresh(sessionId, true)
             if (!openRef.current) setHasNew(true)
@@ -1655,11 +1648,13 @@ window.__ModuleLoader__.load({
           const consulting = activity === null ? null : activity.consulting
           const busy = reviewing !== null || consulting !== null
 
-          // Ask while the Session works, and for as long as something is running: the last review
-          // of a Turn settles after the Turn itself does.
+          const pending = activity === null ? false : activity.pending
+
+          // Ask while anything can still change: the Session is working, a call is out, or the
+          // Host has accepted work it has not started yet. Idle and quiet means zero requests.
           React.useEffect(() => {
             if (!enabled || typeof sessionId !== 'string' || sessionId === '') return undefined
-            if (!running && !busy) return undefined
+            if (!running && !busy && !pending) return undefined
             let cancelled = false
             const read = () => {
               Promise.resolve()
@@ -1668,7 +1663,13 @@ window.__ModuleLoader__.load({
                   if (!cancelled) applyActivity(value)
                 })
                 .catch(() => {
-                  // A refused read leaves the last state on screen.
+                  if (cancelled) return
+                  // A Host that stopped answering must not hold this timer open: after a few
+                  // misses the runs are forgotten, and an idle Session stops asking.
+                  failuresRef.current += 1
+                  if (failuresRef.current < FAILURES_BEFORE_IDLE) return
+                  activityRef.current = null
+                  setActivity(null)
                 })
             }
             read()
@@ -1677,34 +1678,7 @@ window.__ModuleLoader__.load({
               cancelled = true
               clearInterval(timer)
             }
-          }, [enabled, running, busy, sessionId, applyActivity])
-
-          // The pre-delivery review starts as the Turn stops. A few reads after the running
-          // signal falls catch it without polling a Session that is doing nothing.
-          React.useEffect(() => {
-            if (running) {
-              trailingRef.current = true
-              return undefined
-            }
-            if (!enabled || !trailingRef.current) return undefined
-            trailingRef.current = false
-            let cancelled = false
-            let reads = 0
-            const timer = setInterval(() => {
-              reads += 1
-              Promise.resolve()
-                .then(() => callAdvisor(ctx, 'getActivity', { sessionId }))
-                .then((value) => {
-                  if (!cancelled) applyActivity(value)
-                })
-                .catch(() => {})
-              if (reads >= TRAILING_READS) clearInterval(timer)
-            }, TRAILING_MS)
-            return () => {
-              cancelled = true
-              clearInterval(timer)
-            }
-          }, [running, enabled, sessionId, applyActivity])
+          }, [enabled, running, busy, pending, sessionId, applyActivity])
 
           /**
            * A second-scale clock for the open panel.
@@ -1733,8 +1707,19 @@ window.__ModuleLoader__.load({
             if (!open) return undefined
             const place = () => placePanel(panelRef.current, badgeRef.current)
             place()
+            // A dialog takes the focus: it is portalled to the end of the body, so a keyboard
+            // user would otherwise tab through the whole page to reach it.
+            if (panelRef.current !== null && typeof panelRef.current.focus === 'function') {
+              panelRef.current.focus({ preventScroll: true })
+            }
             const onKeyDown = (event) => {
-              if (event.key === 'Escape') setOpen(false)
+              if (event.key !== 'Escape') return
+              // Escape is also the host's "cancel this Turn" key. Only take it while the panel or
+              // its trigger holds the focus.
+              const active = document.activeElement
+              const holds = (node) => node !== null && node !== undefined && node.contains(active)
+              if (!holds(panelRef.current) && !holds(badgeRef.current)) return
+              setOpen(false)
             }
             const onPointerDown = (event) => {
               const target = event.target
@@ -1751,6 +1736,10 @@ window.__ModuleLoader__.load({
               window.removeEventListener('scroll', place, true)
               document.removeEventListener('keydown', onKeyDown)
               document.removeEventListener('pointerdown', onPointerDown, true)
+              // The focus goes back where it came from, so the header keeps its place.
+              if (badgeRef.current !== null && typeof badgeRef.current.focus === 'function') {
+                badgeRef.current.focus({ preventScroll: true })
+              }
             }
           }, [open])
 
@@ -1765,6 +1754,7 @@ window.__ModuleLoader__.load({
             }
             setOpen(true)
             setHasNew(false)
+            setExpandedKey(null)
             void feed.refresh(sessionId, true)
             void modelNames.load().then((value) => {
               if (value !== undefined) setCatalog(value)
@@ -1779,6 +1769,7 @@ window.__ModuleLoader__.load({
             title: busy ? t('header.badgeWorking') : t('header.badgeHint'),
             'aria-haspopup': 'dialog',
             'aria-expanded': open ? 'true' : 'false',
+            'aria-controls': panelId,
             onClick: toggle,
           },
             // A speech bubble holding a spark: a second voice with something to add. Drawn from
@@ -1804,7 +1795,9 @@ window.__ModuleLoader__.load({
               })),
             h('span', null, t('header.badge')),
             hasNew ? h('span', { className: 'dsh-advisor-badge-dot', 'aria-hidden': 'true' }) : null,
-            hasNew ? h('span', { className: 'dsh-advisor-sr' }, t('header.badgeNew')) : null)
+            // Always mounted: a live region only announces text that arrives after it exists.
+            h('span', { className: 'dsh-advisor-sr', 'aria-live': 'polite' },
+              hasNew ? t('header.badgeNew') : ''))
 
           if (!open) return badge
 
@@ -1823,19 +1816,29 @@ window.__ModuleLoader__.load({
                 })
                 : t('panel.status.consulting', { elapsed: elapsedLabel(t, consulting.startedAt) })))
             : null
-          const rows = reviews.slice(-PANEL_ROWS).reverse()
+          // Oldest first while mapping, so the key carries the record's own position, then
+          // reversed for display: the newest review sits at the top.
+          const rows = reviews.slice(-PANEL_ROWS)
           const items = rows.map((review, index) => {
-            const key = String(review.at ?? index) + '-' + review.kind
+            const key = String(review.at ?? 'review') + '-' + review.kind + '-' + index
             const outcomeKey = feed.outcomeKey(review.outcome)
             const outcomeText = outcomeKey === undefined ? '' : t(outcomeKey)
             const advanced = expandedKey === key
             const preview = advanced ? '' : previewOf(review.text)
-            return h('button', {
+            const toggleItem = () => setExpandedKey(advanced ? null : key)
+            // A div, not a button: the open item holds a <pre>, which a button may not contain.
+            return h('div', {
               key,
-              type: 'button',
               className: 'dsh-advisor-panel-item',
+              role: 'button',
+              tabIndex: 0,
               'aria-expanded': advanced ? 'true' : 'false',
-              onClick: () => setExpandedKey(advanced ? null : key),
+              onClick: toggleItem,
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                toggleItem()
+              },
             },
               h('span', { className: 'dsh-advisor-panel-item-line' },
                 h('span', null, review.at === undefined
@@ -1851,12 +1854,14 @@ window.__ModuleLoader__.load({
                 ? h('pre', { className: 'dsh-advisor-panel-item-body' },
                   review.text.trim() === '' ? t('review.empty') : review.text)
                 : null)
-          })
+          }).reverse()
 
           const panel = h('div', {
             className: 'dsh-advisor-panel',
+            id: panelId,
             role: 'dialog',
             'aria-label': t('panel.title'),
+            tabIndex: -1,
             ref: panelRef,
           },
             h('div', { className: 'dsh-advisor-panel-head' },
@@ -1994,20 +1999,6 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * First meaningful line of the advice, trimmed for the collapsed row.
-       * @param text - the advice.
-       * @returns the preview line.
-       */
-      function previewOf(text) {
-        if (typeof text !== 'string') return ''
-        for (const line of text.split('\n')) {
-          const trimmed = line.replace(/[*_`#>]/gu, '').trim()
-          if (trimmed !== '') return trimmed.length > 80 ? `${trimmed.slice(0, 79)}…` : trimmed
-        }
-        return ''
-      }
-
-      /**
        * Mount the advisor consultation row into the Tool view slot.
        * @param ctx - Client plugin context.
        * @param shared - Cross-part helpers supplied by `client.js`.
@@ -2016,6 +2007,8 @@ window.__ModuleLoader__.load({
         const { React, h } = shared
         const fallbackT = shared.t
         const NS = shared.NS
+        /** The collapsed row shows one line of the advice; the shared helper cuts it. */
+        const previewOf = (text) => shared.preview(text, 80)
 
         /** One advisor consultation, as the conversation flow renders it. */
         function AdvisorCallRow(props) {
@@ -2991,6 +2984,21 @@ window.__ModuleLoader__.load({
         const EMPTY_REVIEWS = Object.freeze([])
 
         /**
+         * First meaningful line of a text, trimmed for a one-line preview.
+         * @param text - the text.
+         * @param limit - longest line before it is cut.
+         * @returns the preview, empty when the text has no words.
+         */
+        function preview(text, limit) {
+          if (typeof text !== 'string') return ''
+          for (const line of text.split('\n')) {
+            const trimmed = line.replace(/[*_`#>]/gu, '').trim()
+            if (trimmed !== '') return trimmed.length > limit ? trimmed.slice(0, limit - 1) + '…' : trimmed
+          }
+          return ''
+        }
+
+        /**
          * The review feed the review rows own and the header panel reads.
          *
          * One part keeps the cache, so the panel asks it rather than reading the Host twice; the
@@ -3019,7 +3027,7 @@ window.__ModuleLoader__.load({
           console.warn('[dsh-advisor] react-dom is unavailable; the advisor panel stays inside the header:', error)
         }
 
-        const shared = { React, h: React.createElement, NS, t, advisorState, reviews, portal }
+        const shared = { React, h: React.createElement, NS, t, advisorState, reviews, portal, preview }
         const mountAll = (scope) => {
           for (const part of parts) {
             if (typeof part.mount !== 'function') continue

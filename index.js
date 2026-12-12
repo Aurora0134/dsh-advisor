@@ -709,8 +709,11 @@ function registerRemoteService(ctx, logger, state) {
          * The header asks this while the Session works and stops asking when it does not, so the
          * answer is only ever read for a state that can still change. `lastReviewAt` rides along
          * because the caller re-reads the review list when it moves.
+         *
+         * `pending` covers the gap the two runs cannot: a pre-delivery review queued behind a
+         * periodic one has started nothing yet, and would otherwise look like an idle Session.
          * @param {object} request the Session to read
-         * @returns {Promise<{ reviewing: object|null, consulting: object|null, lastReviewAt: number|null }>}
+         * @returns {Promise<{ reviewing: object|null, consulting: object|null, pending: boolean, lastReviewAt: number|null }>}
          */
         async getActivity(request) {
             const sessionId = sessionIdOf(request);
@@ -721,6 +724,7 @@ function registerRemoteService(ctx, logger, state) {
             return {
                 reviewing: current.reviewing,
                 consulting: current.consulting,
+                pending: state.activity.busy(sessionId) || state.inFlight.has(sessionId),
                 lastReviewAt: newest !== undefined && Number.isFinite(newest.at) ? newest.at : null,
             };
         }

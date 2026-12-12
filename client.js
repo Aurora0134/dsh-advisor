@@ -2024,7 +2024,9 @@ window.__ModuleLoader__.load({
           const disclosure = typeof props.useDisclosure === 'function'
             ? props.useDisclosure()
             : { expanded: false, toggle: () => {} }
-          const phase = block === null || block === undefined ? undefined : block.phase
+          // The stage rides on the props, not on the block: `phase: 'result'` is the only one
+          // whose block is a settled result with content.
+          const phase = props.phase
           const running = phase !== 'result'
           const failed = phase === 'result' && block.isError === true
           const advice = phase === 'result' ? adviceText(block) : ''

@@ -2067,8 +2067,10 @@ window.__ModuleLoader__.load({
                     fill: 'currentColor',
                   }))),
               h('span', { className: 'dsh-advisor-call-title' }, t('call.title')),
-              h('span', { className: 'dsh-advisor-call-sep', 'aria-hidden': 'true' }),
-              h('span', {
+              // Expanded, the body below already opens with this line; the row keeps its title
+              // and the chevron instead of repeating itself.
+              open ? null : h('span', { className: 'dsh-advisor-call-sep', 'aria-hidden': 'true' }),
+              open ? null : h('span', {
                 className: 'dsh-advisor-call-state',
                 'data-failed': failed ? 'true' : 'false',
               }, stateText),

@@ -1882,10 +1882,11 @@ window.__ModuleLoader__.load({
       /**
        * The trigger-mode preference row in Settings → General.
        *
-       * One entry in `settings.general.item`: a title and a two-option control, where the current
-       * mode is pressed and the other option is clickable. The slot owner passes no props; the row
-       * reads the mode itself and writes through the `advisor` Remote namespace, so the value is
-       * global to this installation rather than tied to one Session.
+       * One entry in `settings.general.item`: a title, the line that says what the setting
+       * chooses, and a two-option control, where the current mode is pressed and the other is
+       * clickable. The slot owner passes no props; the row reads the mode itself and writes
+       * through the `advisor` Remote namespace, so the value is global to this installation
+       * rather than tied to one Session.
        *
        * A failed read or write is swallowed: the row keeps the last mode it knew and shows no
        * error of its own, because a settings page must not blank over a preference it cannot read.
@@ -1895,11 +1896,13 @@ window.__ModuleLoader__.load({
       const locale = {
         zh: {
           'settings.mode.title': '顾问触发',
+          'settings.mode.hint': '选择顾问模式的触发方式',
           'settings.mode.tool': '按需咨询',
           'settings.mode.proactive': '定期审阅',
         },
         en: {
           'settings.mode.title': 'Advisor trigger',
+          'settings.mode.hint': 'Choose how advisor mode is triggered.',
           'settings.mode.tool': 'On request',
           'settings.mode.proactive': 'Periodic review',
         },
@@ -1923,6 +1926,20 @@ window.__ModuleLoader__.load({
         lineHeight: '22px',
       })
 
+      /**
+       * The line under the title: one size down from it.
+       *
+       * The colour is declared here as well as on its class: the line sits one level deeper than
+       * the title, and a host rule that reaches nested elements would otherwise decide it.
+       */
+      const HINT_STYLE = Object.freeze({
+        fontFamily: 'inherit',
+        fontSize: '12px',
+        fontWeight: 400,
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-secondary)',
+      })
+
       const OPTIONS = Object.freeze([
         Object.freeze({ id: 'tool', label: 'settings.mode.tool' }),
         Object.freeze({ id: 'proactive', label: 'settings.mode.proactive' }),
@@ -1930,7 +1947,8 @@ window.__ModuleLoader__.load({
 
       const CSS = `
       .dsh-advisor-mode-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
-      .dsh-advisor-mode-label{flex:1;min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+      .dsh-advisor-mode-label{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+      .dsh-advisor-mode-hint{color:var(--dsw-alias-label-secondary)}
       .dsh-advisor-mode-options{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;padding:2px;box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform)}
       .dsh-advisor-mode-option{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:0 12px;border:0;border-radius:calc(var(--dsw-radius-md) - 2px);background:0 0;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer}
       .dsh-advisor-mode-option[aria-pressed="true"]{background:var(--dsw-alias-bg-layer-2);box-shadow:0 1px 2px var(--dsw-alias-bg-mask-1);color:var(--dsw-alias-label-primary)}
@@ -2014,6 +2032,7 @@ window.__ModuleLoader__.load({
           // A second click can land before the busy render does; this guards the write itself.
           const working = React.useRef(false)
           const labelId = React.useId?.() ?? 'dsh-advisor-mode-label'
+          const hintId = labelId + '-hint'
 
           React.useEffect(() => {
             mounted.current = true
@@ -2053,15 +2072,14 @@ window.__ModuleLoader__.load({
           }
 
           return h('div', { className: 'dsh-advisor-mode-row' },
-            h('div', {
-              className: 'dsh-advisor-mode-label',
-              id: labelId,
-              style: TEXT_STYLE,
-            }, t('settings.mode.title')),
+            h('div', { className: 'dsh-advisor-mode-label' },
+              h('div', { id: labelId, style: TEXT_STYLE }, t('settings.mode.title')),
+              h('div', { className: 'dsh-advisor-mode-hint', id: hintId, style: HINT_STYLE }, t('settings.mode.hint'))),
             h('div', {
               className: 'dsh-advisor-mode-options',
               role: 'group',
               'aria-labelledby': labelId,
+              'aria-describedby': hintId,
             },
             OPTIONS.map((option) => h('button', {
               key: option.id,

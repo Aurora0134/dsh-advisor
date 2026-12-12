@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
         descriptor('setSelection', 'request'),
         descriptor('setEnabled', 'request'),
         descriptor('listReviews', 'request'),
+        descriptor('getActivity', 'request'),
       ],
     }
 
@@ -1226,11 +1227,51 @@ window.__ModuleLoader__.load({
       const locale = {
         zh: {
           'header.badge': '顾问',
-          'header.badgeHint': '顾问模式已开启：另一个模型会审阅当前工作并给出建议。',
+          'header.badgeHint': '顾问模式已开启；点开查看审阅记录',
+          'header.badgeWorking': '顾问正在审阅当前工作',
+          'header.badgeNew': '有新的审阅记录',
+          'panel.title': '顾问',
+          'panel.state.idle': '已开启',
+          'panel.state.reviewing': '正在审阅',
+          'panel.state.consulting': '正在咨询',
+          'panel.status.reviewing': '正在审阅（{kind}）· 已 {elapsed}',
+          'panel.status.consulting': '正在咨询 · 已 {elapsed}',
+          'panel.trigger': '触发方式',
+          'panel.model': '顾问模型',
+          'panel.model.none': '本会话未选择顾问模型，暂不会发起审阅',
+          'panel.recent': '最近审阅',
+          'panel.empty': '本会话还没有审阅记录',
+          'panel.kind.tool': '按需咨询',
+          'time.now': '刚刚',
+          'time.seconds': '{n} 秒',
+          'time.minutes': '{n} 分钟',
+          'time.hours': '{n} 小时',
+          'time.days': '{n} 天',
+          'time.ago': '{time}前',
         },
         en: {
           'header.badge': 'Advisor',
-          'header.badgeHint': 'Advisor mode is on: a second model reviews the work in progress and advises the main model.',
+          'header.badgeHint': 'Advisor mode is on; open to see its reviews',
+          'header.badgeWorking': 'The advisor is reviewing the work in progress',
+          'header.badgeNew': 'New review',
+          'panel.title': 'Advisor',
+          'panel.state.idle': 'On',
+          'panel.state.reviewing': 'Reviewing',
+          'panel.state.consulting': 'Consulting',
+          'panel.status.reviewing': 'Reviewing ({kind}) · {elapsed} elapsed',
+          'panel.status.consulting': 'Consulting · {elapsed} elapsed',
+          'panel.trigger': 'Trigger',
+          'panel.model': 'Advisor model',
+          'panel.model.none': 'No advisor model is selected, so no review will start',
+          'panel.recent': 'Recent reviews',
+          'panel.empty': 'No reviews yet in this session',
+          'panel.kind.tool': 'On request',
+          'time.now': 'just now',
+          'time.seconds': '{n}s',
+          'time.minutes': '{n} min',
+          'time.hours': '{n} h',
+          'time.days': '{n} d',
+          'time.ago': '{time} ago',
         },
       }
 
@@ -1245,9 +1286,39 @@ window.__ModuleLoader__.load({
       const STYLE_ATTR = 'dsh-advisor-header-badge'
 
       const CSS = `
-      .dsh-advisor-badge{box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;flex:none;height:22px;max-width:180px;padding:0 8px 0 6px;border-radius:var(--dsw-radius-xs);background:var(--dsw-alias-fill-tsp-secondary);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .dsh-advisor-badge{position:relative;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;flex:none;height:22px;max-width:180px;padding:0 8px 0 6px;border:0;border-radius:var(--dsw-radius-xs);background:var(--dsw-alias-fill-tsp-secondary);color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:12px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
       .dsh-advisor-badge svg{display:block;flex:none;color:var(--dsw-alias-brand-primary)}
+      @media (hover:hover){.dsh-advisor-badge:hover{color:var(--dsw-alias-label-primary)}}
+      .dsh-advisor-badge:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .dsh-advisor-badge[data-busy="true"] svg{animation:dsh-advisor-breathe 2s ease-in-out infinite}
+      @keyframes dsh-advisor-breathe{0%,100%{opacity:.4}50%{opacity:1}}
+      @media (prefers-reduced-motion:reduce){.dsh-advisor-badge[data-busy="true"] svg{animation:none}}
+      .dsh-advisor-badge-dot{position:absolute;top:2px;right:2px;width:4px;height:4px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
+      .dsh-advisor-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
       @container (max-width:540px){.dsh-advisor-badge{display:none}}
+      .dsh-advisor-panel{position:fixed;z-index:60;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));max-height:min(60vh,520px);overflow:auto;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:18px}
+      .dsh-advisor-panel-head{display:flex;align-items:center;gap:8px}
+      .dsh-advisor-panel-title{font-size:13px;font-weight:600;line-height:20px}
+      .dsh-advisor-panel-chip{flex:none;margin-left:auto;padding:0 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-caption);font-size:12px;line-height:16px}
+      .dsh-advisor-panel-chip[data-busy="true"]{border-color:currentColor;color:var(--dsw-alias-state-business-primary)}
+      .dsh-advisor-panel-status{display:flex;align-items:center;gap:6px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+      .dsh-advisor-panel-led{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
+      .dsh-advisor-panel-facts{display:flex;flex-direction:column;gap:4px;margin:0;font-size:12px;line-height:18px}
+      .dsh-advisor-panel-fact{display:flex;align-items:baseline;gap:12px}
+      .dsh-advisor-panel-fact-label{flex:none;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-panel-fact-value{flex:1 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-secondary)}
+      .dsh-advisor-panel-section{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:.5px solid var(--dsw-alias-border-l2)}
+      .dsh-advisor-panel-section-title{color:var(--dsw-alias-label-caption);font-size:12px;line-height:18px}
+      .dsh-advisor-panel-item{display:flex;flex-direction:column;gap:2px;width:100%;box-sizing:border-box;padding:6px 8px;border:0;border-radius:var(--dsw-radius-xs);background:0 0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+      @media (hover:hover){.dsh-advisor-panel-item:hover{background:var(--dsw-alias-fill-tsp-secondary)}}
+      .dsh-advisor-panel-item:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+      .dsh-advisor-panel-item-line{display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-panel-item-outcome{flex:none;margin-left:auto;color:var(--dsw-alias-label-secondary)}
+      .dsh-advisor-panel-item-outcome[data-advice="true"]{color:var(--dsw-alias-state-business-primary)}
+      .dsh-advisor-panel-item-outcome[data-failed="true"]{color:var(--dsw-alias-state-error-primary)}
+      .dsh-advisor-panel-item-preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:16px}
+      .dsh-advisor-panel-item-body{margin:4px 0 0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+      .dsh-advisor-panel-empty{color:var(--dsw-alias-label-caption);font-size:12px;line-height:18px}
       `
 
       /**
@@ -1271,7 +1342,12 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Mount the Advisor pill into the Session header's action row.
+       * Mount the Advisor pill, and the panel it opens, into the Session header's action row.
+       *
+       * The pill reports state: whether the mode is on and whether a consultation is running
+       * right now. Opening it shows what the advisor is doing, which model does it, how it is
+       * triggered, and what it has said. The trigger itself stays where it was: the New Session
+       * row and Settings own that write, and the panel only reads.
        * @param ctx - Client plugin context.
        * @param shared - Cross-part helpers supplied by `client.js`.
        */
@@ -1280,12 +1356,250 @@ window.__ModuleLoader__.load({
         const fallbackT = shared.t
         const advisorState = shared.advisorState
         const NS = shared.NS
+        /**
+         * The review feed the review rows keep. It is filled by that part when it mounts, which
+         * happens before anyone opens this panel; until then it answers with nothing.
+         */
+        const feed = shared.reviews
+        /** Portal into `document.body`: the header clips overflow, so the panel cannot live inside it. */
+        const portal = shared.portal
+        /** How often the header asks what the advisor is doing while work is in progress. */
+        const POLL_MS = 2500
+        /** Reads after the Turn stopped, for the pre-delivery review that starts as it ends. */
+        const TRAILING_READS = 3
+        const TRAILING_MS = 4000
+        /** How many reviews the panel lists, newest first. */
+        const PANEL_ROWS = 5
+        const modelNames = createModelNames(ctx)
+        const useLayoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+
+        /**
+         * Read one run out of an untrusted activity answer.
+         * @param value - candidate run.
+         * @returns the run, or null when the answer carries none this build understands.
+         */
+        function readRun(value) {
+          if (value === null || typeof value !== 'object') return null
+          if (!Number.isFinite(value.startedAt)) return null
+          const kind = value.kind === 'final' || value.kind === 'tool' ? value.kind : 'mid'
+          return { kind, startedAt: value.startedAt }
+        }
+
+        /**
+         * Read a whole activity answer.
+         * @param value - the unwrapped Remote value.
+         * @returns the runs in progress and where the review list ends.
+         */
+        function readActivity(value) {
+          if (value === null || typeof value !== 'object') {
+            return { reviewing: null, consulting: null, lastReviewAt: null }
+          }
+          return {
+            reviewing: readRun(value.reviewing),
+            consulting: readRun(value.consulting),
+            lastReviewAt: Number.isFinite(value.lastReviewAt) ? value.lastReviewAt : null,
+          }
+        }
+
+        /**
+         * Whether two activity readings say the same thing.
+         * @param left - one reading.
+         * @param right - the other.
+         * @returns true when nothing moved, so the caller can skip a render.
+         */
+        function sameActivity(left, right) {
+          const same = (one, other) => one === null
+            ? other === null
+            : other !== null && one.kind === other.kind && one.startedAt === other.startedAt
+          return same(left.reviewing, right.reviewing)
+            && same(left.consulting, right.consulting)
+            && left.lastReviewAt === right.lastReviewAt
+        }
+
+        /**
+         * How long a run has been going, as the panel states it.
+         * @param t - translator of this entry.
+         * @param startedAt - the instant the run began.
+         * @returns the duration label.
+         */
+        function elapsedLabel(t, startedAt) {
+          const seconds = Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+          if (seconds < 60) return t('time.seconds', { n: seconds })
+          const minutes = Math.floor(seconds / 60)
+          if (minutes < 60) return t('time.minutes', { n: minutes })
+          return t('time.hours', { n: Math.floor(minutes / 60) })
+        }
+
+        /**
+         * When a review landed, as the panel states it.
+         * @param t - translator of this entry.
+         * @param at - the review's instant.
+         * @returns the relative label.
+         */
+        function agoLabel(t, at) {
+          const seconds = Math.max(0, Math.round((Date.now() - at) / 1000))
+          if (seconds < 60) return t('time.now')
+          const minutes = Math.floor(seconds / 60)
+          if (minutes < 60) return t('time.ago', { time: t('time.minutes', { n: minutes }) })
+          const hours = Math.floor(minutes / 60)
+          if (hours < 24) return t('time.ago', { time: t('time.hours', { n: hours }) })
+          return t('time.ago', { time: t('time.days', { n: Math.floor(hours / 24) }) })
+        }
+
+        /**
+         * Which kind of consultation one record is.
+         * @param t - translator of this entry.
+         * @param kind - `mid`, `final`, or `tool`.
+         * @returns the kind label.
+         */
+        function kindLabel(t, kind) {
+          if (kind === 'tool') return t('panel.kind.tool')
+          return t(kind === 'final' ? 'review.final' : 'review.mid')
+        }
+
+        /**
+         * First meaningful line of an advice text, trimmed for a one-line preview.
+         * @param text - the advice.
+         * @returns the preview, empty when the text has no words.
+         */
+        function previewOf(text) {
+          if (typeof text !== 'string') return ''
+          for (const line of text.split('\n')) {
+            const trimmed = line.replace(/[*_`#>]/gu, '').trim()
+            if (trimmed !== '') return trimmed.length > 60 ? trimmed.slice(0, 59) + '…' : trimmed
+          }
+          return ''
+        }
+
+        /**
+         * Put the panel under its pill and keep it inside the viewport.
+         *
+         * The header clips overflow, so the panel is portalled and placed against the pill's own
+         * box instead of the flow it came from.
+         * @param node - the portalled panel.
+         * @param anchor - the pill it belongs to.
+         */
+        function placePanel(node, anchor) {
+          if (node === null || anchor === null || typeof window === 'undefined') return
+          const rect = anchor.getBoundingClientRect()
+          const gap = 6
+          const margin = 8
+          const width = node.offsetWidth
+          const height = node.offsetHeight
+          const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))
+          const below = rect.bottom + gap
+          const above = rect.top - height - gap
+          const top = below + height > window.innerHeight - margin ? Math.max(margin, above) : below
+          node.style.left = Math.round(left) + 'px'
+          node.style.top = Math.round(top) + 'px'
+        }
+
+        /**
+         * The model directory, read once for the model name the panel shows.
+         * @param scope - Client plugin context.
+         * @returns the peek/load pair.
+         */
+        function createModelNames(scope) {
+          let value
+          let inflight
+          return {
+            peek: () => value,
+            load() {
+              if (value !== undefined) return Promise.resolve(value)
+              if (inflight !== undefined) return inflight
+              let session
+              try {
+                // The model directory is a child namespace of `remote`; the property form is
+                // refused for a plugin that did not inject it, so the service key is read instead.
+                session = scope.get('remote.session')
+              } catch {
+                session = undefined
+              }
+              if (session === undefined || session === null || typeof session.modelCatalog !== 'function') {
+                return Promise.resolve(undefined)
+              }
+              const operation = Promise.resolve()
+                .then(() => session.modelCatalog())
+                .then((response) => {
+                  if (response === undefined || response === null || response.ok !== true) return undefined
+                  const next = response.value
+                  if (next === undefined || next === null || !Array.isArray(next.groups)) return undefined
+                  value = next
+                  return next
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                  if (inflight === operation) inflight = undefined
+                })
+              inflight = operation
+              return operation
+            },
+          }
+        }
+
+        /**
+         * The selected model's display name, from the directory when it has one.
+         * @param catalog - the model directory, when it was read.
+         * @param selection - the advisor selection.
+         * @returns the name, or undefined to fall back to the model id.
+         */
+        function modelLabelOf(catalog, selection) {
+          if (selection === null || selection === undefined) return undefined
+          const groups = catalog === undefined || catalog === null ? undefined : catalog.groups
+          if (!Array.isArray(groups)) return undefined
+          for (const group of groups) {
+            if (group === undefined || group === null || group.id !== selection.provider) continue
+            const models = Array.isArray(group.models) ? group.models : []
+            for (const entry of models) {
+              if (entry === undefined || entry === null || entry.id !== selection.model) continue
+              return typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id
+            }
+          }
+          return undefined
+        }
+
+        /**
+         * The Session's running signal, as a hook.
+         *
+         * Every Session-scoped slot entry receives the selector over its own Session. Without it
+         * the pill simply never polls: reviews only happen while the Session works, so there is
+         * nothing to ask about otherwise.
+         * @param props - the entry's props.
+         * @returns whether the Session is working.
+         */
+        function useRunningStatus(props) {
+          const useSession = props.useSession
+          if (typeof useSession !== 'function') return false
+          return useSession((snapshot) => snapshot !== undefined && snapshot !== null && snapshot.running === true)
+        }
 
         /** The pill itself, rendered only while this Session's advisor mode is on. */
         function HeaderBadge(props) {
           const t = typeof props.t === 'function' ? props.t : fallbackT
           const sessionId = props.sessionId
           const [enabled, setEnabled] = React.useState(false)
+          const [mode, setMode] = React.useState(undefined)
+          const [selection, setSelection] = React.useState(undefined)
+          const [catalog, setCatalog] = React.useState(undefined)
+          const [activity, setActivity] = React.useState(null)
+          const [reviews, setReviews] = React.useState(() => feed.of(sessionId))
+          const [open, setOpen] = React.useState(false)
+          const [hasNew, setHasNew] = React.useState(false)
+          const [expandedKey, setExpandedKey] = React.useState(null)
+          const activityRef = React.useRef(null)
+          const openRef = React.useRef(false)
+          /** The newest review instant already accounted for; the first reading only primes it. */
+          const primedRef = React.useRef(false)
+          const seenRef = React.useRef(null)
+          /** Whether the Session was running, so the trailing reads belong to this Turn. */
+          const trailingRef = React.useRef(false)
+          const badgeRef = React.useRef(null)
+          const panelRef = React.useRef(null)
+          const running = useRunningStatus(props)
+
+          React.useEffect(() => {
+            openRef.current = open
+          }, [open])
 
           const load = React.useCallback(async () => {
             if (typeof sessionId !== 'string' || sessionId === '') return
@@ -1294,8 +1608,10 @@ window.__ModuleLoader__.load({
               if (value === null || typeof value !== 'object') return
               // The flag alone decides the pill. A Session whose mode is on but that has no
               // advisor model yet is a valid state - the Host may still resolve the default -
-              // and the pill is not the place to explain the difference.
+              // and the panel, not the pill, is where that difference is explained.
               setEnabled(value.enabled === true)
+              setMode(value.mode === 'proactive' ? 'proactive' : value.mode === 'tool' ? 'tool' : undefined)
+              setSelection(value.selection === null || typeof value.selection !== 'object' ? null : value.selection)
             } catch {
               // The Host half may not be mounted yet; the pill stays away until it is.
             }
@@ -1312,10 +1628,159 @@ window.__ModuleLoader__.load({
             })
           }, [load, sessionId])
 
+          /** Take one activity answer: publish it, and follow a review that just landed. */
+          const applyActivity = React.useCallback((value) => {
+            const next = readActivity(value)
+            const previous = activityRef.current
+            if (previous === null || !sameActivity(previous, next)) {
+              activityRef.current = next
+              setActivity(next)
+            }
+            const stamp = next.lastReviewAt
+            if (stamp === null) return
+            // The first reading only says where the list currently ends; it must not read as a
+            // review that arrived while the page was opening.
+            if (!primedRef.current) {
+              primedRef.current = true
+              seenRef.current = stamp
+              return
+            }
+            if (seenRef.current === stamp) return
+            seenRef.current = stamp
+            void feed.refresh(sessionId, true)
+            if (!openRef.current) setHasNew(true)
+          }, [sessionId])
+
+          const reviewing = activity === null ? null : activity.reviewing
+          const consulting = activity === null ? null : activity.consulting
+          const busy = reviewing !== null || consulting !== null
+
+          // Ask while the Session works, and for as long as something is running: the last review
+          // of a Turn settles after the Turn itself does.
+          React.useEffect(() => {
+            if (!enabled || typeof sessionId !== 'string' || sessionId === '') return undefined
+            if (!running && !busy) return undefined
+            let cancelled = false
+            const read = () => {
+              Promise.resolve()
+                .then(() => callAdvisor(ctx, 'getActivity', { sessionId }))
+                .then((value) => {
+                  if (!cancelled) applyActivity(value)
+                })
+                .catch(() => {
+                  // A refused read leaves the last state on screen.
+                })
+            }
+            read()
+            const timer = setInterval(read, POLL_MS)
+            return () => {
+              cancelled = true
+              clearInterval(timer)
+            }
+          }, [enabled, running, busy, sessionId, applyActivity])
+
+          // The pre-delivery review starts as the Turn stops. A few reads after the running
+          // signal falls catch it without polling a Session that is doing nothing.
+          React.useEffect(() => {
+            if (running) {
+              trailingRef.current = true
+              return undefined
+            }
+            if (!enabled || !trailingRef.current) return undefined
+            trailingRef.current = false
+            let cancelled = false
+            let reads = 0
+            const timer = setInterval(() => {
+              reads += 1
+              Promise.resolve()
+                .then(() => callAdvisor(ctx, 'getActivity', { sessionId }))
+                .then((value) => {
+                  if (!cancelled) applyActivity(value)
+                })
+                .catch(() => {})
+              if (reads >= TRAILING_READS) clearInterval(timer)
+            }, TRAILING_MS)
+            return () => {
+              cancelled = true
+              clearInterval(timer)
+            }
+          }, [running, enabled, sessionId, applyActivity])
+
+          /**
+           * A second-scale clock for the open panel.
+           *
+           * The elapsed label is a render value, and an activity reading that has not moved
+           * produces none: without this the panel would freeze at "已 3 秒" while a review runs.
+           */
+          const [, setClock] = React.useState(0)
+          React.useEffect(() => {
+            if (!open || !busy) return undefined
+            const timer = setInterval(() => setClock((value) => value + 1), 1000)
+            return () => clearInterval(timer)
+          }, [open, busy])
+
+          // The panel lists reviews: follow the Session's feed while it is open.
+          React.useEffect(() => {
+            if (!open) return undefined
+            setReviews(feed.of(sessionId))
+            const stop = feed.subscribe(sessionId, () => setReviews(feed.of(sessionId)))
+            void feed.refresh(sessionId, false)
+            return stop
+          }, [open, sessionId])
+
+          // Placement, dismissal, and the Escape key belong to the open panel.
+          useLayoutEffect(() => {
+            if (!open) return undefined
+            const place = () => placePanel(panelRef.current, badgeRef.current)
+            place()
+            const onKeyDown = (event) => {
+              if (event.key === 'Escape') setOpen(false)
+            }
+            const onPointerDown = (event) => {
+              const target = event.target
+              if (panelRef.current !== null && panelRef.current.contains(target)) return
+              if (badgeRef.current !== null && badgeRef.current.contains(target)) return
+              setOpen(false)
+            }
+            window.addEventListener('resize', place)
+            window.addEventListener('scroll', place, true)
+            document.addEventListener('keydown', onKeyDown)
+            document.addEventListener('pointerdown', onPointerDown, true)
+            return () => {
+              window.removeEventListener('resize', place)
+              window.removeEventListener('scroll', place, true)
+              document.removeEventListener('keydown', onKeyDown)
+              document.removeEventListener('pointerdown', onPointerDown, true)
+            }
+          }, [open])
+
           if (typeof sessionId !== 'string' || sessionId === '') return null
           if (!enabled) return null
 
-          return h('span', { className: 'dsh-advisor-badge', title: t('header.badgeHint') },
+          /** Open the panel, or close it: opening is also the moment to re-read what is shown. */
+          const toggle = () => {
+            if (open) {
+              setOpen(false)
+              return
+            }
+            setOpen(true)
+            setHasNew(false)
+            void feed.refresh(sessionId, true)
+            void modelNames.load().then((value) => {
+              if (value !== undefined) setCatalog(value)
+            })
+          }
+
+          const badge = h('button', {
+            type: 'button',
+            ref: badgeRef,
+            className: 'dsh-advisor-badge',
+            'data-busy': busy ? 'true' : 'false',
+            title: busy ? t('header.badgeWorking') : t('header.badgeHint'),
+            'aria-haspopup': 'dialog',
+            'aria-expanded': open ? 'true' : 'false',
+            onClick: toggle,
+          },
             // A speech bubble holding a spark: a second voice with something to add. Drawn from
             // the same 16-unit grid and 1.2 stroke the header's own icons use, so it reads as
             // chrome at 14px.
@@ -1337,7 +1802,89 @@ window.__ModuleLoader__.load({
                 d: 'M8 4.4 8.78 5.72 10.1 6.5 8.78 7.28 8 8.6 7.22 7.28 5.9 6.5 7.22 5.72Z',
                 fill: 'currentColor',
               })),
-            h('span', null, t('header.badge')))
+            h('span', null, t('header.badge')),
+            hasNew ? h('span', { className: 'dsh-advisor-badge-dot', 'aria-hidden': 'true' }) : null,
+            hasNew ? h('span', { className: 'dsh-advisor-sr' }, t('header.badgeNew')) : null)
+
+          if (!open) return badge
+
+          const modelText = selection === undefined
+            ? ''
+            : selection === null
+              ? t('panel.model.none')
+              : modelLabelOf(catalog, selection) ?? selection.model
+          const status = busy
+            ? h('div', { className: 'dsh-advisor-panel-status' },
+              h('span', { className: 'dsh-advisor-panel-led', 'aria-hidden': 'true' }),
+              h('span', null, reviewing !== null
+                ? t('panel.status.reviewing', {
+                  kind: kindLabel(t, reviewing.kind),
+                  elapsed: elapsedLabel(t, reviewing.startedAt),
+                })
+                : t('panel.status.consulting', { elapsed: elapsedLabel(t, consulting.startedAt) })))
+            : null
+          const rows = reviews.slice(-PANEL_ROWS).reverse()
+          const items = rows.map((review, index) => {
+            const key = String(review.at ?? index) + '-' + review.kind
+            const outcomeKey = feed.outcomeKey(review.outcome)
+            const outcomeText = outcomeKey === undefined ? '' : t(outcomeKey)
+            const advanced = expandedKey === key
+            const preview = advanced ? '' : previewOf(review.text)
+            return h('button', {
+              key,
+              type: 'button',
+              className: 'dsh-advisor-panel-item',
+              'aria-expanded': advanced ? 'true' : 'false',
+              onClick: () => setExpandedKey(advanced ? null : key),
+            },
+              h('span', { className: 'dsh-advisor-panel-item-line' },
+                h('span', null, review.at === undefined
+                  ? kindLabel(t, review.kind)
+                  : agoLabel(t, review.at) + ' · ' + kindLabel(t, review.kind)),
+                outcomeText === '' ? null : h('span', {
+                  className: 'dsh-advisor-panel-item-outcome',
+                  'data-advice': review.outcome === 'advice' || review.outcome === 'truncated' ? 'true' : 'false',
+                  'data-failed': review.failed ? 'true' : 'false',
+                }, outcomeText)),
+              preview === '' ? null : h('span', { className: 'dsh-advisor-panel-item-preview' }, preview),
+              advanced
+                ? h('pre', { className: 'dsh-advisor-panel-item-body' },
+                  review.text.trim() === '' ? t('review.empty') : review.text)
+                : null)
+          })
+
+          const panel = h('div', {
+            className: 'dsh-advisor-panel',
+            role: 'dialog',
+            'aria-label': t('panel.title'),
+            ref: panelRef,
+          },
+            h('div', { className: 'dsh-advisor-panel-head' },
+              h('span', { className: 'dsh-advisor-panel-title' }, t('panel.title')),
+              h('span', { className: 'dsh-advisor-panel-chip', 'data-busy': busy ? 'true' : 'false' },
+                busy
+                  ? (reviewing !== null ? t('panel.state.reviewing') : t('panel.state.consulting'))
+                  : t('panel.state.idle'))),
+            status,
+            h('div', { className: 'dsh-advisor-panel-facts' },
+              mode === undefined
+                ? null
+                : h('div', { className: 'dsh-advisor-panel-fact' },
+                  h('span', { className: 'dsh-advisor-panel-fact-label' }, t('panel.trigger')),
+                  h('span', { className: 'dsh-advisor-panel-fact-value' },
+                    t(mode === 'proactive' ? 'settings.mode.proactive' : 'settings.mode.tool'))),
+              h('div', { className: 'dsh-advisor-panel-fact' },
+                h('span', { className: 'dsh-advisor-panel-fact-label' }, t('panel.model')),
+                h('span', { className: 'dsh-advisor-panel-fact-value' }, modelText))),
+            h('div', { className: 'dsh-advisor-panel-section' },
+              h('span', { className: 'dsh-advisor-panel-section-title' }, t('panel.recent')),
+              items.length === 0
+                ? h('span', { className: 'dsh-advisor-panel-empty' }, t('panel.empty'))
+                : items))
+
+          return h(React.Fragment, null,
+            badge,
+            portal === null ? panel : portal(panel, document.body))
         }
 
         installStyles(ctx)
@@ -1352,6 +1899,204 @@ window.__ModuleLoader__.load({
             }, (props) => h(HeaderBadge, props))
           } catch (failure) {
             console.error('[advisor] header badge registration failed', failure)
+            return () => {}
+          }
+        })
+      }
+
+      return { locale, mount }
+    })()
+
+    /** One Client part, kept in its own scope so its helpers stay private. */
+    const advisorCallRow = (() => {
+      /**
+       * 按需咨询在对话流里的那一行。
+       *
+       * 宿主把 `tool.call.toolview` 按工具名分发，没有登记名字的调用落到通用行；通用行与别的
+       * 工具同形，扫视时看不出哪一行是顾问。这里只换这一种调用的呈现：行高、字号、行内节奏
+       * 沿用宿主工具行，换上顾问自己的图标与标题，展开仍是建议全文。不新增行，也不动别的行。
+       */
+
+      /** Copy owned by this part; `client.js` merges every part's dictionary. */
+      const locale = {
+        zh: {
+          'call.title': '顾问咨询',
+          'call.running': '正在咨询',
+          'call.failed': '没有得出结论',
+          'call.empty': '这次咨询没有返回内容',
+        },
+        en: {
+          'call.title': 'Advisor consultation',
+          'call.running': 'Consulting',
+          'call.failed': 'No conclusion',
+          'call.empty': 'This consultation returned nothing',
+        },
+      }
+
+      const SLOT = 'tool.call.toolview'
+      /** The wire Tool name this view is keyed by. */
+      const KEY = 'advisor'
+      const STYLE_ATTR = 'dsh-advisor-call-row'
+
+      const CSS = `
+      .dsh-advisor-call{display:flex;flex-direction:column;min-width:0}
+      .dsh-advisor-call-row{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:100%;min-width:0;padding:0;border:0;border-radius:var(--dsw-radius-xs);background:0 0;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));text-align:left;cursor:pointer}
+      @media (hover:hover){.dsh-advisor-call-row:hover{background:var(--dsw-alias-fill-tsp-secondary)}}
+      .dsh-advisor-call-row:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .dsh-advisor-call-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--dsw-alias-brand-primary)}
+      .dsh-advisor-call-row[data-running="true"] .dsh-advisor-call-icon{animation:dsh-advisor-call-breathe 2s ease-in-out infinite}
+      @keyframes dsh-advisor-call-breathe{0%,100%{opacity:.4}50%{opacity:1}}
+      @media (prefers-reduced-motion:reduce){.dsh-advisor-call-row[data-running="true"] .dsh-advisor-call-icon{animation:none}}
+      .dsh-advisor-call-title{flex:none}
+      .dsh-advisor-call-sep{flex:none;width:2px;height:2px;border-radius:1px;margin:0 2px;background:var(--dsw-alias-label-caption)}
+      .dsh-advisor-call-state{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-call-state[data-failed="true"]{color:var(--dsw-alias-state-error-primary)}
+      .dsh-advisor-call-chevron{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-label-caption);transition:transform .12s ease}
+      .dsh-advisor-call-row[aria-expanded="true"] .dsh-advisor-call-chevron{transform:rotate(180deg)}
+      .dsh-advisor-call-body{margin:0 0 6px 22px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(20px + var(--dsh-content-font-delta,0px));white-space:pre-wrap;overflow-wrap:anywhere}
+      `
+
+      /**
+       * Install this part's stylesheet once for the plugin's lifetime.
+       * @param ctx - Client plugin context.
+       */
+      function installStyles(ctx) {
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const selector = `style[data-plugin-css="${STYLE_ATTR}"]`
+          if (document.querySelector(selector) !== null) return undefined
+          const tag = document.createElement('style')
+          tag.dataset.plugin = STYLE_ATTR
+          tag.dataset.pluginCss = STYLE_ATTR
+          tag.textContent = CSS
+          document.head.appendChild(tag)
+          return () => {
+            tag.remove()
+          }
+        }, 'advisor: advisor call styles')
+      }
+
+      /**
+       * The advice a settled call returned.
+       * @param block - the settled result node.
+       * @returns its text, empty when the result carries none.
+       */
+      function adviceText(block) {
+        const content = block === null || block === undefined ? undefined : block.content
+        if (!Array.isArray(content)) return ''
+        const parts = []
+        for (const entry of content) {
+          if (entry === null || typeof entry !== 'object') continue
+          if (entry.type !== 'text') continue
+          if (typeof entry.text === 'string') parts.push(entry.text)
+        }
+        return parts.join('\n').trim()
+      }
+
+      /**
+       * First meaningful line of the advice, trimmed for the collapsed row.
+       * @param text - the advice.
+       * @returns the preview line.
+       */
+      function previewOf(text) {
+        if (typeof text !== 'string') return ''
+        for (const line of text.split('\n')) {
+          const trimmed = line.replace(/[*_`#>]/gu, '').trim()
+          if (trimmed !== '') return trimmed.length > 80 ? `${trimmed.slice(0, 79)}…` : trimmed
+        }
+        return ''
+      }
+
+      /**
+       * Mount the advisor consultation row into the Tool view slot.
+       * @param ctx - Client plugin context.
+       * @param shared - Cross-part helpers supplied by `client.js`.
+       */
+      function mount(ctx, shared) {
+        const { React, h } = shared
+        const fallbackT = shared.t
+        const NS = shared.NS
+
+        /** One advisor consultation, as the conversation flow renders it. */
+        function AdvisorCallRow(props) {
+          const t = typeof props.t === 'function' ? props.t : fallbackT
+          const block = props.block
+          const disclosure = typeof props.useDisclosure === 'function'
+            ? props.useDisclosure()
+            : { expanded: false, toggle: () => {} }
+          const phase = block === null || block === undefined ? undefined : block.phase
+          const running = phase !== 'result'
+          const failed = phase === 'result' && block.isError === true
+          const advice = phase === 'result' ? adviceText(block) : ''
+          const open = disclosure.expanded && advice !== ''
+          const stateText = failed
+            ? t('call.failed')
+            : advice === ''
+              ? (running ? t('call.running') : t('call.empty'))
+              : previewOf(advice)
+          return h('div', { className: 'dsh-advisor-call' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-advisor-call-row',
+              'aria-expanded': advice === '' ? undefined : (open ? 'true' : 'false'),
+              'data-running': running ? 'true' : 'false',
+              onClick: () => {
+                // Nothing to show until the call settles; until then the row is a status line.
+                if (advice !== '') disclosure.toggle()
+              },
+            },
+              // The pill's glyph, so the flow and the header read as the same voice.
+              h('span', { className: 'dsh-advisor-call-icon', 'aria-hidden': 'true' },
+                h('svg', {
+                  viewBox: '0 0 16 16',
+                  width: 14,
+                  height: 14,
+                  focusable: 'false',
+                  fill: 'none',
+                },
+                  h('path', {
+                    d: 'M3.1 2.6h9.8a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H6.6L5.2 12.5 3.8 10.6H3.1a1.5 1.5 0 0 1-1.5-1.5v-5a1.5 1.5 0 0 1 1.5-1.5Z',
+                    stroke: 'currentColor',
+                    strokeWidth: 1.2,
+                    strokeLinejoin: 'round',
+                  }),
+                  h('path', {
+                    d: 'M8 4.4 8.78 5.72 10.1 6.5 8.78 7.28 8 8.6 7.22 7.28 5.9 6.5 7.22 5.72Z',
+                    fill: 'currentColor',
+                  }))),
+              h('span', { className: 'dsh-advisor-call-title' }, t('call.title')),
+              h('span', { className: 'dsh-advisor-call-sep', 'aria-hidden': 'true' }),
+              h('span', {
+                className: 'dsh-advisor-call-state',
+                'data-failed': failed ? 'true' : 'false',
+              }, stateText),
+              advice === '' ? null : h('span', { className: 'dsh-advisor-call-chevron', 'aria-hidden': 'true' },
+                h('svg', { viewBox: '0 0 10 10', width: 10, height: 10, fill: 'none' },
+                  h('path', {
+                    d: 'M2.5 4 5 6.5 7.5 4',
+                    stroke: 'currentColor',
+                    strokeWidth: 1.2,
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round',
+                  })))),
+            open ? h('pre', { className: 'dsh-advisor-call-body' }, advice) : null)
+        }
+
+        try {
+          installStyles(ctx)
+        } catch (failure) {
+          console.error('[advisor] advisor call styles failed', failure)
+        }
+
+        ctx.slots.inject(SLOT, () => {
+          try {
+            return ctx.slots.register({
+              name: SLOT,
+              key: KEY,
+              locale: NS,
+            }, (props) => h(AdvisorCallRow, props))
+          } catch (failure) {
+            console.error('[advisor] advisor call row registration failed', failure)
             return () => {}
           }
         })
@@ -1474,7 +2219,10 @@ window.__ModuleLoader__.load({
        */
       function normalizeReview(raw) {
         if (raw === null || typeof raw !== 'object') return undefined
-        const kind = readString(raw, 'kind') === 'final' ? 'final' : 'mid'
+        const declared = readString(raw, 'kind')
+        // `tool` is an on-demand consultation, kept in the same list so the header panel can
+        // report one history; the Turn tails show reviews only.
+        const kind = declared === 'final' ? 'final' : declared === 'tool' ? 'tool' : 'mid'
         const outcome = readString(raw, 'outcome') ?? ''
         const text = readString(raw, 'text') ?? ''
         if (outcome === '' && text === '') return undefined
@@ -1645,6 +2393,9 @@ window.__ModuleLoader__.load({
         const mine = []
         for (const review of reviews) {
           if (review.at === undefined) continue
+          // An on-demand consultation belongs to the call that ran it, and that row is already
+          // in the flow; a Turn tail reports the reviews nobody else shows.
+          if (review.kind === 'tool') continue
           if (starts === undefined) {
             // Without the timeline only this Turn's start is known. Everything
             // after it belongs here: a pre-delivery review settles just past the
@@ -1739,6 +2490,14 @@ window.__ModuleLoader__.load({
         const NS = shared.NS
         const fallbackT = shared.t
         const Boundary = createBoundary(React)
+
+        // The header panel reads the same cache these tails do: one read per Session, one set of
+        // rows, whichever surface is showing them. Publishing happens before any registration, so
+        // a style failure below cannot leave the panel without data.
+        shared.reviews.of = (sessionId) => reviewsOf(sessionId)
+        shared.reviews.subscribe = (sessionId, listener) => subscribeReviews(sessionId, listener)
+        shared.reviews.refresh = (sessionId, force = false) => refreshReviews(ctx, sessionId, force)
+        shared.reviews.outcomeKey = (outcome) => OUTCOME_KEYS[outcome]
 
         /** One expandable advisor review. */
         function ReviewItem({ review, index, t, onOpen }) {
@@ -2173,6 +2932,7 @@ window.__ModuleLoader__.load({
           { id: 'advisor-row', ...advisorRow },
           { id: 'hero-switch', ...heroSwitch },
           { id: 'header-badge', ...headerBadge },
+          { id: 'call-row', ...advisorCallRow },
           { id: 'review-row', ...reviewRow },
           { id: 'settings-mode-row', ...settingsModeRow },
         ]
@@ -2223,7 +2983,39 @@ window.__ModuleLoader__.load({
           }
         })()
 
-        const shared = { React, h: React.createElement, NS, t, advisorState }
+        /** Shared empty list, so a Session without reviews keeps one stable value. */
+        const EMPTY_REVIEWS = Object.freeze([])
+
+        /**
+         * The review feed the review rows own and the header panel reads.
+         *
+         * One part keeps the cache, so the panel asks it rather than reading the Host twice; the
+         * functions are replaced when that part mounts. Until then every answer is "no reviews".
+         */
+        const reviews = {
+          of: () => EMPTY_REVIEWS,
+          subscribe: () => () => {},
+          refresh: async () => {},
+          outcomeKey: () => undefined,
+        }
+
+        /**
+         * Portal into `document.body`, for the header panel.
+         *
+         * The Session header clips overflow, so a popover inside it is cut off. Without
+         * `react-dom` the panel still renders where it is mounted, clipped: degraded, not absent.
+         */
+        let portal = null
+        try {
+          const ReactDOM = require('react-dom')
+          if (ReactDOM !== undefined && ReactDOM !== null && typeof ReactDOM.createPortal === 'function') {
+            portal = ReactDOM.createPortal
+          }
+        } catch (error) {
+          console.warn('[dsh-advisor] react-dom is unavailable; the advisor panel stays inside the header:', error)
+        }
+
+        const shared = { React, h: React.createElement, NS, t, advisorState, reviews, portal }
         const mountAll = (scope) => {
           for (const part of parts) {
             if (typeof part.mount !== 'function') continue

@@ -24,6 +24,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { createActivityBook } from './host/activity.js';
 import { consultAdvisor, resolveAdvisorModel } from './host/advisor-call.js';
 import { parseAdvisorMode, resolveConfig } from './host/config.js';
 import {
@@ -95,6 +96,9 @@ export function apply(ctx, config) {
         selections: undefined,
         reviews: new Map(),
         reviewedAt: new Map(),
+        // What is running right now, for the Client's live status. The review rows report
+        // finished work; this is the half a header needs while a call is still out.
+        activity: createActivityBook(),
         // sessionId -> { kind, promise }: the consultation in progress, so a second one of the same
         // kind collapses and a pre-delivery review waits instead of being dropped.
         inFlight: new Map(),
@@ -257,34 +261,49 @@ function registerTool(ctx, logger, state) {
  * @returns {Promise<string>} the advice, or one sentence saying why there is none
  */
 async function adviseNow(ctx, logger, state, exec) {
+    let sessionId;
     try {
         const agent = exec?.agent;
         if (agent === undefined || agent === null) {
             return resultTextForModel(settleError(new Error('no agent is attached to this call'), {}));
         }
-        const advisor = state.selections.effective(agent.session.id);
+        sessionId = agent.session.id;
+        const advisor = state.selections.effective(sessionId);
         if (advisor === undefined) return NO_ADVISOR_TEXT;
         const route = resolveAdvisorModel(mainSelectionOf(agent), advisor);
         if (route === undefined) {
             // Same provider and model: the consultation could only repeat the main model's own view.
-            return resultTextForModel({ outcome: 'skipped_same_model', text: '', failed: false });
+            const skipped = { outcome: 'skipped_same_model', text: '', failed: false };
+            recordReview(state, sessionId, 'tool', skipped);
+            return resultTextForModel(skipped);
         }
-        const { settlement } = await consultAdvisor(
-            { llm: ctx.llm, logger, timeoutMs: state.settings.timeoutMs },
-            {
-                provider: route.provider,
-                model: route.model,
-                system: toolSystemPrompt(false),
-                messages: [advisorMessage(transcriptOf(agent.session))],
-                sessionId: agent.session.id,
-                signal: exec?.signal,
-                supportsImages: false,
-            },
-        );
+        // The header reads this book for its live state; the rows read the outcome afterwards, so
+        // the run is recorded whatever way the call ends.
+        state.activity.startConsult(sessionId, Date.now());
+        let settlement;
+        try {
+            ({ settlement } = await consultAdvisor(
+                { llm: ctx.llm, logger, timeoutMs: state.settings.timeoutMs },
+                {
+                    provider: route.provider,
+                    model: route.model,
+                    system: toolSystemPrompt(false),
+                    messages: [advisorMessage(transcriptOf(agent.session))],
+                    sessionId,
+                    signal: exec?.signal,
+                    supportsImages: false,
+                },
+            ));
+        } finally {
+            state.activity.endConsult(sessionId);
+        }
+        recordReview(state, sessionId, 'tool', settlement);
         return resultTextForModel(settlement);
     } catch (error) {
         logger?.warn?.('advisor: the consultation failed: ' + messageOf(error));
-        return resultTextForModel(settleError(error, {}));
+        const settlement = settleError(error, {});
+        if (sessionId !== undefined) recordReview(state, sessionId, 'tool', settlement);
+        return resultTextForModel(settlement);
     }
 }
 
@@ -437,18 +456,27 @@ async function runReview(ctx, logger, state, agent, kind, signal) {
             recordReview(state, sessionId, kind, { outcome: 'skipped_same_model', text: '', failed: false });
             return;
         }
-        const { settlement, durationMs } = await consultAdvisor(
-            { llm: ctx.llm, logger, timeoutMs: state.settings.timeoutMs },
-            {
-                provider: route.provider,
-                model: route.model,
-                system: kind === 'final' ? finalReviewPrompt(false) : midWorkReviewPrompt(false),
-                messages: [advisorMessage(transcriptOf(agent.session))],
-                sessionId,
-                signal,
-                supportsImages: false,
-            },
-        );
+        // From here to the outcome the header shows this Session as under review. The book is
+        // cleared in the finally below, whatever the call settles as.
+        state.activity.startReview(sessionId, kind, Date.now());
+        let settled;
+        try {
+            settled = await consultAdvisor(
+                { llm: ctx.llm, logger, timeoutMs: state.settings.timeoutMs },
+                {
+                    provider: route.provider,
+                    model: route.model,
+                    system: kind === 'final' ? finalReviewPrompt(false) : midWorkReviewPrompt(false),
+                    messages: [advisorMessage(transcriptOf(agent.session))],
+                    sessionId,
+                    signal,
+                    supportsImages: false,
+                },
+            );
+        } finally {
+            state.activity.endReview(sessionId);
+        }
+        const { settlement, durationMs } = settled;
         // The switch landed while the advisor was answering; the answer belongs to the mode that
         // was disposed, so it is dropped rather than shown next to a mode that no longer runs it.
         if (disposedByModeSwitch(signal)) return;
@@ -466,7 +494,7 @@ async function runReview(ctx, logger, state, agent, kind, signal) {
  *
  * @param {object} state the plugin's mutable state
  * @param {string} sessionId the reviewed session
- * @param {'mid'|'final'} kind which review produced it
+ * @param {'mid'|'final'|'tool'} kind which consultation produced it
  * @param {{ outcome: string, text?: string, failed?: boolean }} settlement the outcome
  */
 function recordReview(state, sessionId, kind, settlement) {
@@ -674,6 +702,28 @@ function registerRemoteService(ctx, logger, state) {
             const rows = state.reviews.get(sessionId) ?? [];
             return { reviews: rows.map((row) => ({ ...row })) };
         }
+
+        /**
+         * What the advisor is doing in this Session right now.
+         *
+         * The header asks this while the Session works and stops asking when it does not, so the
+         * answer is only ever read for a state that can still change. `lastReviewAt` rides along
+         * because the caller re-reads the review list when it moves.
+         * @param {object} request the Session to read
+         * @returns {Promise<{ reviewing: object|null, consulting: object|null, lastReviewAt: number|null }>}
+         */
+        async getActivity(request) {
+            const sessionId = sessionIdOf(request);
+            requireSessionId(sessionId, RemoteError, 'getActivity');
+            const current = state.activity.read(sessionId);
+            const rows = state.reviews.get(sessionId) ?? [];
+            const newest = rows.length === 0 ? undefined : rows[rows.length - 1];
+            return {
+                reviewing: current.reviewing,
+                consulting: current.consulting,
+                lastReviewAt: newest !== undefined && Number.isFinite(newest.at) ? newest.at : null,
+            };
+        }
     }
 
     markRemoteMethods(AdvisorService.prototype, [
@@ -683,6 +733,7 @@ function registerRemoteService(ctx, logger, state) {
         'setSelection',
         'setEnabled',
         'listReviews',
+        'getActivity',
     ]);
     const service = new AdvisorService(ctx);
     if (typeof Service !== 'function') {

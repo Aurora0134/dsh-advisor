@@ -406,18 +406,19 @@ window.__ModuleLoader__.load({
             if (value !== undefined) return Promise.resolve(value)
             if (inflight !== undefined) return inflight
             // The model directory is a child namespace of `remote`; the property form is refused
-            // for a plugin that did not inject it, so the service key is read instead.
-            let session
+            // for a plugin that did not inject it, so the service key is read instead. DSH 0.3.0
+            // moved the directory from `session.modelCatalog()` to the `models` namespace.
+            let models
             try {
-              session = ctx === undefined || ctx === null ? undefined : ctx.get('remote.session')
+              models = ctx === undefined || ctx === null ? undefined : ctx.get('remote.models')
             } catch {
-              session = undefined
+              models = undefined
             }
-            if (session === undefined || session === null || typeof session.modelCatalog !== 'function') {
+            if (models === undefined || models === null || typeof models.catalog !== 'function') {
               return Promise.resolve(undefined)
             }
             const operation = Promise.resolve()
-              .then(() => session.modelCatalog())
+              .then(() => models.catalog())
               .then((response) => {
                 if (response === undefined || response === null || response.ok !== true) return undefined
                 const next = response.value
@@ -1497,19 +1498,20 @@ window.__ModuleLoader__.load({
             load() {
               if (value !== undefined) return Promise.resolve(value)
               if (inflight !== undefined) return inflight
-              let session
+              let models
               try {
                 // The model directory is a child namespace of `remote`; the property form is
                 // refused for a plugin that did not inject it, so the service key is read instead.
-                session = scope.get('remote.session')
+                // DSH 0.3.0 moved the directory from `session.modelCatalog()` to `models.catalog()`.
+                models = scope.get('remote.models')
               } catch {
-                session = undefined
+                models = undefined
               }
-              if (session === undefined || session === null || typeof session.modelCatalog !== 'function') {
+              if (models === undefined || models === null || typeof models.catalog !== 'function') {
                 return Promise.resolve(undefined)
               }
               const operation = Promise.resolve()
-                .then(() => session.modelCatalog())
+                .then(() => models.catalog())
                 .then((response) => {
                   if (response === undefined || response === null || response.ok !== true) return undefined
                   const next = response.value

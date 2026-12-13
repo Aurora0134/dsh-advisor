@@ -109,7 +109,7 @@ DSH 的会话日志事件类型是构建时白名单（`KNOWN_SESSION_EVENT_TYPE
        └─ 悬停某个模型 → 推理强度小菜单
 ```
 
-**为什么没有第三级**：第三级本该是「上下文窗口」，而 DSH 没有这项数据。`ctx.remote.session.modelCatalog()` 返回的模型条目只有 `{ id, name, description?, reasoning?: { efforts, defaultEffort? }, badge? }`，没有上下文窗口字段。因此本插件只做两级。`contextWindow` 字段在选择里保留为可选透传：已有则原样带回，绝不凭空生成选项；将来目录提供该数据时，只需在飞出层追加一组。
+**为什么没有第三级**：第三级本该是「上下文窗口」，而 DSH 没有这项数据。`ctx.remote.models.catalog()`（0.3.0 之前是 `ctx.remote.session.modelCatalog()`）返回的模型条目只有 `{ id, name, description?, reasoning?: { efforts, defaultEffort? }, badge? }`，没有上下文窗口字段。因此本插件只做两级。`contextWindow` 字段在选择里保留为可选透传：已有则原样带回，绝不凭空生成选项；将来目录提供该数据时，只需在飞出层追加一组。
 
 - 顾问行只在顾问模式开启后出现，模式关闭、或状态还没读到时整行不渲染。
 - 顾问行只负责选模型。选「无」表示这一会话没有顾问模型，不是关闭顾问模式：模式仍然开着，顾问行仍然在，只是没有模型可送审。

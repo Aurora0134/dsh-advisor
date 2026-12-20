@@ -4,8 +4,8 @@
  * Two independent pieces live here:
  *  - per-session advisor state, keyed by session id: whether the mode is on and which model it
  *    uses (a table, because a host can have many sessions);
- *  - the global trigger preference (`tool` or `proactive`), which the Settings page writes
- *    (the domain's global slot, because there is exactly one).
+ *  - the global trigger preference (`tool` or `proactive`), which the Settings page writes, plus
+ *    the defaults a new session starts from (the domain's global slot, because there is one).
  *
  * Reads are synchronous from an in-memory copy, so neither a step nor a Remote call waits on
  * storage. The durable read happens once, at mount, and takes precedence over the Config default
@@ -52,6 +52,14 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
     // must not be overwritten by the value the open is about to read.
     let mode = settings.mode;
     let modeDirty = false;
+    // What a session created from now on starts with. The last explicit choice wins: changing a
+    // session's model or switch also moves this default, so the next new session opens the way the
+    // user last left one. A session's own stored record always beats it.
+    let defaults = {
+        enabled: false,
+        selection: settings.defaultAdvisor ?? null,
+    };
+    let defaultsDirty = false;
     let settleReady;
     const ready = new Promise((resolve) => {
         settleReady = resolve;
@@ -76,14 +84,18 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
         }
     };
 
-    /** Write the effective mode to the domain; failure leaves the in-memory value in charge. */
-    const persistMode = async () => {
+    /** Write the global slot; failure leaves the in-memory values in charge. */
+    const persistGlobal = async () => {
         const opened = domain;
         if (opened === undefined) return;
         try {
-            await opened.global.set({ mode, updatedAt: Date.now() });
+            await opened.global.set({
+                mode,
+                defaults: { enabled: defaults.enabled, selection: defaults.selection },
+                updatedAt: Date.now(),
+            });
         } catch (error) {
-            logger?.warn?.('advisor: the trigger mode could not be saved: ' + messageOf(error));
+            logger?.warn?.('advisor: the advisor preferences could not be saved: ' + messageOf(error));
         }
     };
 
@@ -118,7 +130,8 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
                 if (writtenBeforeOpen.has(sessionId)) continue;
                 memory.set(sessionId, record);
             }
-            const storedMode = storedModeOf(opened.global.get());
+            const stored = opened.global.get();
+            const storedMode = storedModeOf(stored);
             if (!modeDirty && storedMode !== undefined && storedMode !== mode) {
                 mode = storedMode;
                 // Wait for the switch, so `ready()` means the stored preference is not merely
@@ -128,10 +141,21 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
                     logger?.warn?.('advisor: the stored trigger mode could not be applied: ' + messageOf(error));
                 });
             }
+            if (!defaultsDirty) {
+                const storedDefaults = storedDefaultsOf(stored, settings);
+                if (storedDefaults !== undefined) {
+                    defaults = storedDefaults;
+                } else {
+                    // No default was ever written. The newest session record is the best account of
+                    // what the user last chose; without one, the Config default is all there is.
+                    defaults = migratedDefaults();
+                    defaultsDirty = true;
+                }
+            }
             // A write that raced the open has not reached the medium yet: land it now, after the
             // read above, so the stored value agrees with the mode this run already runs on. The
             // open is not "ready" until that write has landed.
-            if (modeDirty) await persistMode();
+            if (modeDirty || defaultsDirty) await persistGlobal();
             // A session toggled while the domain was still opening is only in memory: land it now,
             // after the read above, so the medium agrees with the state this run already shows.
             for (const sessionId of writtenBeforeOpen) {
@@ -180,28 +204,64 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
     }
 
     /**
-     * The stored record for a session.
+     * The stored record for a session, in the shape the rest of this module reads.
      *
      * `choice` is the model the session itself picked: an object when one is chosen, `null` when
      * the user explicitly chose none, and `undefined` when the session never picked one (a record
-     * that only carries the mode flag, or no record at all). A record written before the mode
-     * existed kept the model's fields at the top level, and is read the same way.
+     * that only carries the mode flag). A record written before the mode existed kept the model's
+     * fields at the top level, and is read the same way.
+     *
+     * @param {object} record one row of the session table
+     * @returns {{ enabled: boolean, choice: object|null|undefined }}
      */
-    const recordOf = (sessionId) => {
-        const record = memory.get(sessionId);
-        if (record === undefined) return { enabled: false, choice: undefined };
+    function sessionRecordOf(record) {
         const enabled = record.enabled === true;
         if (Object.hasOwn(record, 'selection')) {
             return { enabled, choice: record.selection === null ? null : normalizeSelection(record.selection) };
         }
         return { enabled, choice: normalizeSelection(record) };
+    }
+
+    /**
+     * The defaults a session created now should start from, derived from the newest session record.
+     *
+     * This is the migration path for an installation that predates the global defaults: the last
+     * explicit choice is the best available account of what the user wants a new session to open
+     * with. With no session record at all, the Config default is the only source.
+     *
+     * @returns {{ enabled: boolean, selection: object|null }}
+     */
+    function migratedDefaults() {
+        let latest;
+        let latestAt = -Infinity;
+        for (const record of memory.values()) {
+            const at = isRecord(record) && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
+            if (at >= latestAt) {
+                latest = record;
+                latestAt = at;
+            }
+        }
+        if (latest === undefined) {
+            return { enabled: false, selection: settings.defaultAdvisor ?? null };
+        }
+        const record = sessionRecordOf(latest);
+        return {
+            enabled: record.enabled,
+            selection: record.choice === undefined ? settings.defaultAdvisor ?? null : record.choice,
+        };
+    }
+
+    const recordOf = (sessionId) => {
+        const record = memory.get(sessionId);
+        if (record === undefined) return { enabled: false, choice: undefined };
+        return sessionRecordOf(record);
     };
 
     /** The model a record resolves to: its own choice, else the configured default. */
     const resolveChoice = (record) => {
         if (record.choice === null) return null;
         if (record.choice !== undefined) return record.choice;
-        return settings.defaultAdvisor ?? null;
+        return defaults.selection === undefined ? settings.defaultAdvisor ?? null : defaults.selection;
     };
 
     /** Keep a record in the in-memory copy and, when the domain is open, on disk. */
@@ -252,6 +312,11 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
                 updatedAt: Date.now(),
             };
             await save(sessionId, record);
+            // The last explicit choice is the default a new session starts from. `null` is a
+            // choice too: the user said this advisor should have no model.
+            defaults = { ...defaults, selection: choice };
+            defaultsDirty = true;
+            await persistGlobal();
             return choice;
         },
         /** Turn the session's advisor mode on or off, leaving its model untouched. */
@@ -259,7 +324,36 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             const previous = memory.get(sessionId);
             const record = { ...(previous === undefined ? {} : previous), enabled: enabled === true, updatedAt: Date.now() };
             await save(sessionId, record);
+            defaults = { ...defaults, enabled: record.enabled };
+            defaultsDirty = true;
+            await persistGlobal();
             return record.enabled;
+        },
+        /**
+         * Give a session created now the defaults this installation currently holds.
+         *
+         * A session that already has a record keeps it: resuming, clearing or compacting an old
+         * session must not rewrite a choice the user made there. The write is synchronous from the
+         * caller's point of view once storage is ready, so a newly created session answers its
+         * first state read with the inherited values.
+         *
+         * @param {string} sessionId the newly created session
+         * @returns {Promise<boolean>} true when a record was written, false when one existed
+         */
+        async snapshot(sessionId) {
+            await ready;
+            if (memory.has(sessionId)) return false;
+            const record = {
+                enabled: defaults.enabled,
+                selection: defaults.selection,
+                updatedAt: Date.now(),
+            };
+            await save(sessionId, record);
+            return true;
+        },
+        /** The defaults a session created now starts from. */
+        defaults() {
+            return { enabled: defaults.enabled, selection: defaults.selection };
         },
         /** The trigger mode every reader sees: the stored preference first, the Config default second. */
         mode() {
@@ -281,7 +375,7 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
             modeDirty = true;
             const changed = next !== mode;
             mode = next;
-            const persisted = persistMode();
+            const persisted = persistGlobal();
             const applied = changed ? notifyMode(next) : Promise.resolve();
             await Promise.all([persisted, applied]);
             return mode;
@@ -302,6 +396,12 @@ export function createAdvisorState({ ctx, logger, settings, loadModule, onModeCh
 function modeRecordSchema(zod) {
     return zod.object({
         mode: zod.enum(MODES),
+        // Written by versions that know a new session may inherit a switch and a model. Optional
+        // so the record an older version wrote still validates; the store migrates it on open.
+        defaults: zod.object({
+            enabled: zod.boolean(),
+            selection: selectionSchema(zod).nullable().optional(),
+        }).optional(),
         updatedAt: zod.number().optional(),
     });
 }
@@ -339,6 +439,24 @@ function selectionSchema(zod) {
 function storedModeOf(value) {
     if (!isRecord(value)) return undefined;
     return value.mode === 'tool' || value.mode === 'proactive' ? value.mode : undefined;
+}
+
+/**
+ * The defaults a stored global record carries, or undefined when it predates them.
+ *
+ * @param {unknown} value the stored global record
+ * @param {{ defaultAdvisor: object|null }} settings the resolved Config
+ * @returns {{ enabled: boolean, selection: object|null } | undefined}
+ */
+function storedDefaultsOf(value, settings) {
+    if (!isRecord(value) || !isRecord(value.defaults)) return undefined;
+    const enabled = value.defaults.enabled === true;
+    if (value.defaults.selection === null) return { enabled, selection: null };
+    const selection = normalizeSelection(value.defaults.selection);
+    if (selection !== undefined) return { enabled, selection };
+    // A malformed stored selection falls back to the Config default, not to "none": the record
+    // says a default exists, and silently clearing it would be a different preference.
+    return { enabled, selection: settings.defaultAdvisor ?? null };
 }
 
 function messageOf(error) {

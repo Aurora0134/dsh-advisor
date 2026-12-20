@@ -1010,13 +1010,13 @@ window.__ModuleLoader__.load({
         zh: {
           'hero.switch': '顾问模式',
           'hero.switchHint': '由另一个模型审阅当前工作并给出建议。',
-          'hero.hint': '开启后，另一个模型会定期审阅当前工作，并在对话流里留下可展开的审阅记录。顾问的建议不会直接出现在对话里。',
+          'hero.hint': '开启后，另一个模型会定期审阅当前工作，并在需要时把建议交给主模型。建议送达时，对话流里会留下一条可展开的记录。',
           'hero.switchFailed': '切换失败，请重试',
         },
         en: {
           'hero.switch': 'Advisor mode',
           'hero.switchHint': 'A second model reviews the work in progress and advises the main model.',
-          'hero.hint': 'When on, a second model reviews the work at intervals and leaves an expandable record in the conversation. Its advice never appears in the conversation directly.',
+          'hero.hint': 'When on, a second model reviews the work at intervals and passes advice to the main model when needed. Each delivery leaves an expandable record in the conversation.',
           'hero.switchFailed': 'Could not switch. Try again.',
         },
       }
@@ -1296,7 +1296,7 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion:reduce){.dsh-advisor-badge[data-busy="true"] svg{animation:none}}
       .dsh-advisor-badge-dot{position:absolute;top:2px;right:2px;width:4px;height:4px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
       .dsh-advisor-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-      @container (max-width:540px){.dsh-advisor-badge{display:none}}
+      @container (max-width:540px){.dsh-advisor-badge-label{display:none}}
       .dsh-advisor-panel{position:fixed;z-index:60;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));max-height:min(60vh,520px);overflow:auto;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:18px}
       .dsh-advisor-panel-head{display:flex;align-items:center;gap:8px}
       .dsh-advisor-panel-title{font-size:13px;font-weight:600;line-height:20px}
@@ -1314,6 +1314,10 @@ window.__ModuleLoader__.load({
       @media (hover:hover){.dsh-advisor-panel-item:hover{background:var(--dsw-alias-fill-tsp-secondary)}}
       .dsh-advisor-panel-item:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
       .dsh-advisor-panel-item-line{display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-panel-item-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .dsh-advisor-panel-item-delivery{flex:none;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-panel-item-delivery[data-delivery="delivered"]{color:var(--dsw-alias-label-secondary)}
+      .dsh-advisor-panel-item-delivery[data-delivery="not_delivered"]{color:var(--dsw-alias-state-error-primary)}
       .dsh-advisor-panel-item-outcome{flex:none;margin-left:auto;color:var(--dsw-alias-label-secondary)}
       .dsh-advisor-panel-item-outcome[data-advice="true"]{color:var(--dsw-alias-state-business-primary)}
       .dsh-advisor-panel-item-outcome[data-failed="true"]{color:var(--dsw-alias-state-error-primary)}
@@ -1358,8 +1362,8 @@ window.__ModuleLoader__.load({
         const advisorState = shared.advisorState
         const NS = shared.NS
         /**
-         * The review feed the review rows keep. It is filled by that part when it mounts, which
-         * happens before anyone opens this panel; until then it answers with nothing.
+         * The review feed this panel reads. It is filled by the review-feed part when it mounts,
+         * which happens before anyone opens this panel; until then it answers with nothing.
          */
         const feed = shared.reviews
         /** Portal into `document.body`: the header clips overflow, so the panel cannot live inside it. */
@@ -1369,7 +1373,7 @@ window.__ModuleLoader__.load({
         /** Misses in a row after which the runs are forgotten, so an idle Session stops asking. */
         const FAILURES_BEFORE_IDLE = 3
         /** How many reviews the panel lists, newest first. */
-        const PANEL_ROWS = 5
+        const PANEL_ROWS = 20
         const modelNames = createModelNames(ctx)
         const useLayoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
         /** The panel previews an advice line; the shared helper keeps the cut in one place. */
@@ -1394,7 +1398,7 @@ window.__ModuleLoader__.load({
          */
         function readActivity(value) {
           if (value === null || typeof value !== 'object') {
-            return { reviewing: null, consulting: null, pending: false, lastReviewAt: null }
+            return { reviewing: null, consulting: null, pending: false, lastReviewAt: null, lastDeliveryAt: null }
           }
           return {
             reviewing: readRun(value.reviewing),
@@ -1403,6 +1407,7 @@ window.__ModuleLoader__.load({
             // periodic one. Without it the Session looks idle in the gap before it starts.
             pending: value.pending === true,
             lastReviewAt: Number.isFinite(value.lastReviewAt) ? value.lastReviewAt : null,
+            lastDeliveryAt: Number.isFinite(value.lastDeliveryAt) ? value.lastDeliveryAt : null,
           }
         }
 
@@ -1420,6 +1425,7 @@ window.__ModuleLoader__.load({
             && same(left.consulting, right.consulting)
             && left.pending === right.pending
             && left.lastReviewAt === right.lastReviewAt
+            && left.lastDeliveryAt === right.lastDeliveryAt
         }
 
         /**
@@ -1461,6 +1467,23 @@ window.__ModuleLoader__.load({
         function kindLabel(t, kind) {
           if (kind === 'tool') return t('panel.kind.tool')
           return t(kind === 'final' ? 'review.final' : 'review.mid')
+        }
+
+        /**
+         * How a review's advice reached, or failed to reach, the main model.
+         * @param t - translator of this entry.
+         * @param review - one normalized review.
+         * @returns the delivery label, or an empty string when the review carried no advice.
+         */
+        function deliveryLabel(t, review) {
+          if (review.delivery === 'delivered' && Number.isFinite(review.deliveredAt)) {
+            return t('review.delivery.delivered') + ' · ' + agoLabel(t, review.deliveredAt)
+          }
+          if (review.delivery === 'pending' || review.delivery === 'delivering') {
+            return t('review.delivery.pending')
+          }
+          if (review.delivery === 'not_delivered') return t('review.delivery.not_delivered')
+          return ''
         }
 
         /**
@@ -1584,7 +1607,8 @@ window.__ModuleLoader__.load({
           const openRef = React.useRef(false)
           /** The newest review instant already accounted for; the first reading only primes it. */
           const primedRef = React.useRef(false)
-          const seenRef = React.useRef(null)
+          const seenReviewRef = React.useRef(null)
+          const seenDeliveryRef = React.useRef(null)
           /** Activity reads that failed in a row, so a silent Host cannot hold the timer open. */
           const failuresRef = React.useRef(0)
           const badgeRef = React.useRef(null)
@@ -1631,17 +1655,22 @@ window.__ModuleLoader__.load({
               activityRef.current = next
               setActivity(next)
             }
-            const stamp = next.lastReviewAt
+            const reviewStamp = next.lastReviewAt
+            const deliveryStamp = next.lastDeliveryAt
             // The first reading only says where the list currently ends; it must not read as a
             // review that arrived while the page was opening. A Session with no reviews primes
             // with null, so the first review it ever gets still counts as new.
             if (!primedRef.current) {
               primedRef.current = true
-              seenRef.current = stamp
+              seenReviewRef.current = reviewStamp
+              seenDeliveryRef.current = deliveryStamp
               return
             }
-            if (stamp === null || seenRef.current === stamp) return
-            seenRef.current = stamp
+            const reviewMoved = reviewStamp !== null && reviewStamp !== seenReviewRef.current
+            const deliveryMoved = deliveryStamp !== null && deliveryStamp !== seenDeliveryRef.current
+            if (!reviewMoved && !deliveryMoved) return
+            if (reviewMoved) seenReviewRef.current = reviewStamp
+            if (deliveryMoved) seenDeliveryRef.current = deliveryStamp
             void feed.refresh(sessionId, true)
             if (!openRef.current) setHasNew(true)
           }, [sessionId])
@@ -1681,6 +1710,28 @@ window.__ModuleLoader__.load({
               clearInterval(timer)
             }
           }, [enabled, running, busy, pending, sessionId, applyActivity])
+
+          /**
+           * The last poll can land before the Session stops. Read once more on the running -> idle
+           * edge so a review or delivery that settled in that gap still reaches the badge and feed.
+           */
+          const wasRunningRef = React.useRef(running)
+          React.useEffect(() => {
+            const previous = wasRunningRef.current
+            wasRunningRef.current = running
+            if (!enabled || previous !== true || running !== false) return undefined
+            if (typeof sessionId !== 'string' || sessionId === '') return undefined
+            let cancelled = false
+            void Promise.resolve()
+              .then(() => callAdvisor(ctx, 'getActivity', { sessionId }))
+              .then((value) => {
+                if (!cancelled) applyActivity(value)
+              })
+              .catch(() => {})
+            return () => {
+              cancelled = true
+            }
+          }, [enabled, running, sessionId, applyActivity])
 
           /**
            * A second-scale clock for the open panel.
@@ -1795,7 +1846,7 @@ window.__ModuleLoader__.load({
                 d: 'M8 4.4 8.78 5.72 10.1 6.5 8.78 7.28 8 8.6 7.22 7.28 5.9 6.5 7.22 5.72Z',
                 fill: 'currentColor',
               })),
-            h('span', null, t('header.badge')),
+            h('span', { className: 'dsh-advisor-badge-label' }, t('header.badge')),
             hasNew ? h('span', { className: 'dsh-advisor-badge-dot', 'aria-hidden': 'true' }) : null,
             // Always mounted: a live region only announces text that arrives after it exists.
             h('span', { className: 'dsh-advisor-sr', 'aria-live': 'polite' },
@@ -1825,6 +1876,7 @@ window.__ModuleLoader__.load({
             const key = String(review.at ?? 'review') + '-' + review.kind + '-' + index
             const outcomeKey = feed.outcomeKey(review.outcome)
             const outcomeText = outcomeKey === undefined ? '' : t(outcomeKey)
+            const delivery = deliveryLabel(t, review)
             const advanced = expandedKey === key
             const preview = advanced ? '' : previewOf(review.text)
             const toggleItem = () => setExpandedKey(advanced ? null : key)
@@ -1843,9 +1895,13 @@ window.__ModuleLoader__.load({
               },
             },
               h('span', { className: 'dsh-advisor-panel-item-line' },
-                h('span', null, review.at === undefined
+                h('span', { className: 'dsh-advisor-panel-item-meta' }, review.at === undefined
                   ? kindLabel(t, review.kind)
                   : agoLabel(t, review.at) + ' · ' + kindLabel(t, review.kind)),
+                delivery === '' ? null : h('span', {
+                  className: 'dsh-advisor-panel-item-delivery',
+                  'data-delivery': review.delivery,
+                }, delivery),
                 outcomeText === '' ? null : h('span', {
                   className: 'dsh-advisor-panel-item-outcome',
                   'data-advice': review.outcome === 'advice' || review.outcome === 'truncated' ? 'true' : 'false',
@@ -2105,24 +2161,18 @@ window.__ModuleLoader__.load({
     })()
 
     /** One Client part, kept in its own scope so its helpers stay private. */
-    const reviewRow = (() => {
+    const reviewFeed = (() => {
       /**
-       * Advisor reviews under the conversation flow.
+       * The advisor review feed the header panel reads.
        *
-       * One `conversation.chat.turnTail` entry per completed Turn, showing the
-       * reviews that Turn received. Collapsed, a review names itself and previews
-       * its advice; expanded, it shows the advice in full. The advice never appears
-       * anywhere else in the conversation, so this entry is the only place it can
-       * be read.
-       *
-       * The Host keeps the reviews and hands them over through the `advisor` Remote,
-       * so nothing is written into the Session: this part reads, it never records.
+       * The Host keeps the reviews and hands them over through the `advisor` Remote. One cache
+       * per Session serves the panel and its poller, so opening the panel or polling for a new
+       * review does not ask the Host once per surface.
        */
 
       /** Copy owned by this part; `client.js` merges every part's dictionary. */
       const locale = {
         zh: {
-          'review.title': '顾问审阅',
           'review.mid': '中途审阅',
           'review.final': '交付前审阅',
           'review.outcome.advice': '有建议',
@@ -2136,13 +2186,12 @@ window.__ModuleLoader__.load({
           'review.outcome.provider_error': '顾问调用失败',
           'review.outcome.withheld': '顾问这次没有给出建议',
           'review.outcome.skipped_same_model': '顾问与主模型相同，未发起审阅',
-          'review.noConcerns': '顾问认为当前工作没有问题。',
-          'review.expand': '展开建议',
-          'review.collapse': '收起建议',
           'review.empty': '这次审阅没有留下建议内容。',
+          'review.delivery.delivered': '已送达',
+          'review.delivery.pending': '待送达',
+          'review.delivery.not_delivered': '未送达',
         },
         en: {
-          'review.title': 'Advisor review',
           'review.mid': 'Mid-work review',
           'review.final': 'Pre-delivery review',
           'review.outcome.advice': 'Advice',
@@ -2156,34 +2205,12 @@ window.__ModuleLoader__.load({
           'review.outcome.provider_error': 'Advisor call failed',
           'review.outcome.withheld': 'The advisor had no advice this time',
           'review.outcome.skipped_same_model': 'Advisor matched the main model, so no review ran',
-          'review.noConcerns': 'The advisor found nothing to raise.',
-          'review.expand': 'Show advice',
-          'review.collapse': 'Hide advice',
           'review.empty': 'This review left no advice.',
+          'review.delivery.delivered': 'Delivered',
+          'review.delivery.pending': 'Pending',
+          'review.delivery.not_delivered': 'Not delivered',
         },
       }
-
-      /** Completed-Turn extension point; a list, so one entry beside the other features. */
-      const SLOT = 'conversation.chat.turnTail'
-      /** This entry's cell key in that list. */
-      const ENTRY_ID = 'advisor-reviews'
-      const STYLE_ATTR = 'dsh-advisor-review-row'
-
-      const CSS = `
-      .dsh-advisor-review-list{display:flex;flex-direction:column;gap:6px;min-width:0}
-      .dsh-advisor-review{display:flex;flex-direction:column;gap:6px;min-width:0}
-      .dsh-advisor-review-head{display:flex;align-items:center;gap:8px;min-height:calc(24px + var(--dsh-content-font-delta,0px));font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(18px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-caption)}
-      .dsh-advisor-review-led{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
-      .dsh-advisor-review-led[data-failed="true"]{background:var(--dsw-alias-state-error-primary)}
-      .dsh-advisor-review-title{flex:none;color:var(--dsw-alias-label-secondary)}
-      .dsh-advisor-review-badge{flex:none;padding:0 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-caption);font-size:12px;line-height:16px}
-      .dsh-advisor-review-note{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-caption)}
-      .dsh-advisor-review-more{flex:none;margin-left:auto;padding:0;border:0;background:0 0;color:var(--dsw-alias-link);font:inherit;font-size:12px;line-height:inherit;cursor:pointer}
-      @media (hover:hover){.dsh-advisor-review-more:hover{text-decoration:underline}}
-      .dsh-advisor-review-more:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:var(--dsw-radius-xs)}
-      .dsh-advisor-review-body{margin:0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(20px + var(--dsh-content-font-delta,0px));white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit}
-      .dsh-advisor-review-empty{color:var(--dsw-alias-label-caption)}
-      `
 
       const OUTCOME_KEYS = {
         advice: 'review.outcome.advice',
@@ -2220,27 +2247,18 @@ window.__ModuleLoader__.load({
         if (raw === null || typeof raw !== 'object') return undefined
         const declared = readString(raw, 'kind')
         // `tool` is an on-demand consultation, kept in the same list so the header panel can
-        // report one history; the Turn tails show reviews only.
+        // report one history.
         const kind = declared === 'final' ? 'final' : declared === 'tool' ? 'tool' : 'mid'
         const outcome = readString(raw, 'outcome') ?? ''
         const text = readString(raw, 'text') ?? ''
         if (outcome === '' && text === '') return undefined
         const at = Number.isFinite(raw.at) ? raw.at : undefined
-        return { kind, outcome, text, failed: raw.failed === true, at }
-      }
-
-      /**
-       * First meaningful line of the advice, trimmed for the collapsed row.
-       * @param text - advice text.
-       * @returns the preview line.
-       */
-      function summarize(text) {
-        if (typeof text !== 'string') return ''
-        for (const line of text.split('\n')) {
-          const trimmed = line.replace(/[*_`#>]/gu, '').trim()
-          if (trimmed !== '') return trimmed.length > 80 ? `${trimmed.slice(0, 79)}…` : trimmed
-        }
-        return ''
+        const delivery = raw.delivery === 'pending' || raw.delivery === 'delivering'
+          || raw.delivery === 'delivered' || raw.delivery === 'not_delivered'
+          ? raw.delivery
+          : undefined
+        const deliveredAt = Number.isFinite(raw.deliveredAt) ? raw.deliveredAt : undefined
+        return { kind, outcome, text, failed: raw.failed === true, at, delivery, deliveredAt }
       }
 
       /** The `advisor` Remote namespace, or undefined while the Host half is absent. */
@@ -2258,18 +2276,15 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Reviews read for one Session, shared by every Turn tail of that Session.
-       *
-       * A conversation renders one tail per Turn, so reading per tail would ask the
-       * Host once per Turn on every open. One read per Session serves them all.
+       * Reviews read for one Session, shared by the header panel and its poller.
        */
       const sessionReviews = new Map()
       const sessionWaiters = new Map()
       const sessionReads = new Map()
       const sessionReadAt = new Map()
       /**
-       * How long a read stays good enough to reuse. Tails mount and unmount as the
-       * conversation scrolls; without this, scrolling would ask the Host each time.
+       * How long a read stays good enough to reuse. The panel opens and closes and
+       * polls while a Session works; without this, every open and poll would ask.
        */
       const READ_FRESH_MS = 5000
       /** Shared empty result, so a Session without reviews keeps a stable value. */
@@ -2347,11 +2362,11 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Re-read one Session's reviews and publish them to every tail watching it.
+       * Re-read one Session's reviews and publish them to every surface watching it.
        *
        * Overlapping callers join the read already in flight, and a read made moments
-       * ago is reused, so a Session that renders twenty tails still asks the Host
-       * once. Callers that know something changed pass `force`.
+       * ago is reused, so an open panel and its poller ask the Host once. Callers
+       * that know something changed pass `force`.
        * @param ctx - Client plugin context.
        * @param sessionId - Session whose reviews to read.
        * @param force - read even when the cached result is still fresh.
@@ -2376,260 +2391,22 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Which Turn a review belongs to.
-       *
-       * A review carries the instant it settled, not a Turn, so its Turn is the
-       * latest one that had already started. A pre-delivery review settles a moment
-       * after its Turn closes; reading it this way keeps it with the Turn it
-       * reviewed instead of pushing it into the next one.
-       * @param reviews - this Session's reviews.
-       * @param turn - the Turn whose tail is rendering.
-       * @param starts - Turn start instants in ascending order, or undefined.
-       * @returns the reviews of this Turn, newest first.
-       */
-      function reviewsOfTurn(reviews, turn, starts) {
-        const own = turn.start?.time
-        const mine = []
-        for (const review of reviews) {
-          if (review.at === undefined) continue
-          // An on-demand consultation belongs to the call that ran it, and that row is already
-          // in the flow; a Turn tail reports the reviews nobody else shows.
-          if (review.kind === 'tool') continue
-          if (starts === undefined) {
-            // Without the timeline only this Turn's start is known. Everything
-            // after it belongs here: a pre-delivery review settles just past the
-            // end, and a later Turn's own start filters itself out.
-            if (own !== undefined && review.at < own) continue
-          } else {
-            let owner
-            for (const entry of starts) {
-              if (entry.time <= review.at) owner = entry.turn
-              else break
-            }
-            if (owner !== turn.turn) continue
-          }
-          mine.push(review)
-        }
-        return mine.sort((left, right) => right.at - left.at)
-      }
-
-      /**
-       * Turn start instants in ascending order.
-       * @param turns - the Chat timeline's Turn locations.
-       * @returns the ordered starts, or undefined without a timeline.
-       */
-      function turnStarts(turns) {
-        if (turns === undefined || turns === null || typeof turns.forEach !== 'function') return undefined
-        const starts = []
-        turns.forEach((location, turn) => {
-          const time = location?.start?.time
-          if (Number.isFinite(time)) starts.push({ turn, time })
-        })
-        return starts.sort((left, right) => left.time - right.time)
-      }
-
-      /**
-       * Install this part's stylesheet once for the plugin's lifetime.
-       * @param ctx - Client plugin context.
-       */
-      function installStyles(ctx) {
-        ctx.effect(() => {
-          if (typeof document === 'undefined') return undefined
-          const selector = `style[data-plugin-css="${STYLE_ATTR}"]`
-          if (document.querySelector(selector) !== null) return undefined
-          const tag = document.createElement('style')
-          tag.dataset.plugin = STYLE_ATTR
-          tag.dataset.pluginCss = STYLE_ATTR
-          tag.textContent = CSS
-          document.head.appendChild(tag)
-          return () => {
-            tag.remove()
-          }
-        }, 'advisor: review row styles')
-      }
-
-      /**
-       * Keep one broken row from blanking the conversation flow.
-       * @param React - the shared React instance.
-       * @returns the error boundary component.
-       */
-      function createBoundary(React) {
-        return class ReviewRowBoundary extends React.Component {
-          constructor(props) {
-            super(props)
-            this.state = { failed: false }
-          }
-
-          static getDerivedStateFromError() {
-            return { failed: true }
-          }
-
-          componentDidCatch(error) {
-            console.error('[advisor] review row crashed', error)
-          }
-
-          render() {
-            return this.state.failed === true ? null : this.props.children
-          }
-        }
-      }
-
-      /** A hook that selects nothing, so the entry keeps its hook order without a signal. */
-      function useNothing() {
-        return undefined
-      }
-
-      /**
-       * Mount the advisor reviews under the conversation flow.
+       * Mount the review feed the header panel reads.
        * @param ctx - Client plugin context.
        * @param shared - Cross-part helpers supplied by `client.js`.
        */
       function mount(ctx, shared) {
-        const { React, h } = shared
-        const NS = shared.NS
-        const fallbackT = shared.t
-        const Boundary = createBoundary(React)
-
-        // The header panel reads the same cache these tails do: one read per Session, one set of
-        // rows, whichever surface is showing them. Publishing happens before any registration, so
-        // a style failure below cannot leave the panel without data.
         shared.reviews.of = (sessionId) => reviewsOf(sessionId)
         shared.reviews.subscribe = (sessionId, listener) => subscribeReviews(sessionId, listener)
         shared.reviews.refresh = (sessionId, force = false) => refreshReviews(ctx, sessionId, force)
         shared.reviews.outcomeKey = (outcome) => OUTCOME_KEYS[outcome]
-
-        /** One expandable advisor review. */
-        function ReviewItem({ review, index, t, onOpen }) {
-          const [expanded, setExpanded] = React.useState(false)
-          const bodyId = `dsh-advisor-review-body-${index}-${String(review.at ?? 'review')}-${review.kind}`
-          const stage = t(review.kind === 'final' ? 'review.final' : 'review.mid')
-          const outcomeKey = OUTCOME_KEYS[review.outcome]
-          // An unrecognized outcome renders as no note: never show the raw identifier.
-          const outcome = outcomeKey === undefined ? '' : t(outcomeKey)
-          const text = review.outcome === 'no_concerns' && review.text.trim() === ''
-            ? t('review.noConcerns')
-            : review.text
-          const summary = summarize(text)
-          /** Collapsed rows preview the advice; expanded rows report the outcome instead. */
-          const note = expanded || summary === '' ? outcome : summary
-
-          return h('div', { className: 'dsh-advisor-review' },
-            h('div', { className: 'dsh-advisor-review-head' },
-              h('span', {
-                className: 'dsh-advisor-review-led',
-                'data-failed': review.failed ? 'true' : 'false',
-                'aria-hidden': 'true',
-              }),
-              h('span', { className: 'dsh-advisor-review-title' }, t('review.title')),
-              h('span', { className: 'dsh-advisor-review-badge' }, stage),
-              note === '' ? null : h('span', { className: 'dsh-advisor-review-note' }, note),
-              h('button', {
-                type: 'button',
-                className: 'dsh-advisor-review-more',
-                'aria-expanded': expanded,
-                'aria-controls': bodyId,
-                onClick: () => {
-                  setExpanded(!expanded)
-                  // Opening asks the Host again: a review can settle after this row appeared.
-                  if (!expanded) onOpen()
-                },
-              }, t(expanded ? 'review.collapse' : 'review.expand'))),
-            expanded
-              ? h('pre', { className: 'dsh-advisor-review-body', id: bodyId },
-                text.trim() === '' ? h('span', { className: 'dsh-advisor-review-empty' }, t('review.empty')) : text)
-              : null)
-        }
-
-        /** The reviews one completed Turn received. */
-        function ReviewTail(props) {
-          const t = typeof props.t === 'function' ? props.t : fallbackT
-          const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
-          const turn = props.turn
-          const turnNumber = turn !== undefined && Number.isFinite(turn.turn) ? turn.turn : undefined
-
-          // Both signals are standard props of this slot; the fallbacks keep the
-          // entry rendering (without the signal) rather than failing the slot.
-          const useChat = typeof props.useChat === 'function' ? props.useChat : useNothing
-          const useSession = typeof props.useSession === 'function' ? props.useSession : useNothing
-          const turns = useChat((snapshot) => snapshot?.timeline?.turns)
-          const running = useSession((snapshot) => snapshot?.running)
-          const starts = React.useMemo(() => turnStarts(turns), [turns])
-
-          const [reviews, setReviews] = React.useState(() => reviewsOf(sessionId))
-          const wasRunning = React.useRef(running)
-          /**
-           * Only the newest Turn can still gain a review; older tails stay put.
-           * Without a timeline there is no way to tell, so the re-read is allowed.
-           */
-          const isLatest = starts === undefined || starts.length === 0
-            || starts[starts.length - 1].turn === turnNumber
-
-          /** Read this Session's reviews; every tail of the Session shares the result. */
-          const load = React.useCallback((force = false) => {
-            if (sessionId === '') return
-            void refreshReviews(ctx, sessionId, force)
-          }, [sessionId])
-
-          // Follow the Session's reviews. The first tail of a Session reads once; the
-          // rest reuse that result instead of asking the Host again per Turn.
-          React.useEffect(() => {
-            if (sessionId === '') return undefined
-            setReviews(reviewsOf(sessionId))
-            const stop = subscribeReviews(sessionId, () => {
-              setReviews(reviewsOf(sessionId))
-            })
-            load()
-            return stop
-          }, [sessionId, load])
-
-          // The pre-delivery review settles just after its Turn closes, so one more
-          // read when the Session stops running picks it up without polling.
-          React.useEffect(() => {
-            const previous = wasRunning.current
-            wasRunning.current = running
-            if (previous === true && running === false && isLatest) load(true)
-          }, [running, load, isLatest])
-
-          if (turn === undefined || turnNumber === undefined) return null
-          const mine = reviewsOfTurn(reviews, turn, starts)
-          if (mine.length === 0) return null
-          return h('div', { className: 'dsh-advisor-review-list' },
-            mine.map((review, index) => h(ReviewItem, {
-              key: `${String(review.at ?? 0)}-${review.kind}-${index}`,
-              review,
-              index,
-              t,
-              // Opening is the moment the reader wants the newest advice.
-              onOpen: () => load(true),
-            })))
-        }
-
-        try {
-          installStyles(ctx)
-          // The cache belongs to this part's lifetime; drop it with the part.
-          ctx.effect(() => () => {
-            sessionReviews.clear()
-            sessionWaiters.clear()
-            sessionReads.clear()
-            sessionReadAt.clear()
-          }, 'advisor: review cache')
-        } catch (failure) {
-          console.error('[advisor] review row styles failed', failure)
-        }
-
-        ctx.slots.inject(SLOT, () => {
-          try {
-            return ctx.slots.register({
-              name: SLOT,
-              id: ENTRY_ID,
-              order: 10,
-              locale: NS,
-            }, (props) => h(Boundary, null, h(ReviewTail, props)))
-          } catch (failure) {
-            console.error('[advisor] review tail registration failed', failure)
-            return () => {}
-          }
-        })
+        // The cache belongs to this part's lifetime; drop it with the part.
+        ctx.effect(() => () => {
+          sessionReviews.clear()
+          sessionWaiters.clear()
+          sessionReads.clear()
+          sessionReadAt.clear()
+        }, 'advisor: review cache')
       }
 
       return { locale, mount }
@@ -2930,9 +2707,9 @@ window.__ModuleLoader__.load({
         const parts = [
           { id: 'advisor-row', ...advisorRow },
           { id: 'hero-switch', ...heroSwitch },
+          { id: 'review-feed', ...reviewFeed },
           { id: 'header-badge', ...headerBadge },
           { id: 'call-row', ...advisorCallRow },
-          { id: 'review-row', ...reviewRow },
           { id: 'settings-mode-row', ...settingsModeRow },
         ]
 
@@ -3001,7 +2778,7 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * The review feed the review rows own and the header panel reads.
+         * The review feed the review-feed part owns and the header panel reads.
          *
          * One part keeps the cache, so the panel asks it rather than reading the Host twice; the
          * functions are replaced when that part mounts. Until then every answer is "no reviews".

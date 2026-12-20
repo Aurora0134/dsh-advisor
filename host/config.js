@@ -7,7 +7,14 @@
  */
 
 /** Fields a Config may carry. Anything else is a typo. */
-const CONFIG_KEYS = Object.freeze(['mode', 'reviewEverySteps', 'timeoutMs', 'defaultAdvisor', 'guidance']);
+const CONFIG_KEYS = Object.freeze([
+    'mode',
+    'reviewEverySteps',
+    'timeoutMs',
+    'finalDeliveryWaitMs',
+    'defaultAdvisor',
+    'guidance',
+]);
 
 /** Fields a model selection may carry. */
 const SELECTION_KEYS = Object.freeze(['provider', 'model', 'effort', 'contextWindow']);
@@ -15,6 +22,7 @@ const SELECTION_KEYS = Object.freeze(['provider', 'model', 'effort', 'contextWin
 export const DEFAULT_MODE = 'tool';
 export const DEFAULT_REVIEW_EVERY_STEPS = 10;
 export const DEFAULT_TIMEOUT_MS = 300000;
+export const DEFAULT_FINAL_DELIVERY_WAIT_MS = 60000;
 export const MIN_REVIEW_EVERY_STEPS = 1;
 export const MAX_REVIEW_EVERY_STEPS = 1000;
 
@@ -28,7 +36,7 @@ const DEFAULT_GUIDANCE = '';
 
 /**
  * @param {unknown} raw the plugin Config, as the host read it
- * @returns {{ mode: 'tool'|'proactive', reviewEverySteps: number, timeoutMs: number, defaultAdvisor: object|null, guidance: string }}
+ * @returns {{ mode: 'tool'|'proactive', reviewEverySteps: number, timeoutMs: number, finalDeliveryWaitMs: number, defaultAdvisor: object|null, guidance: string }}
  */
 export function resolveConfig(raw) {
     if (raw === undefined || raw === null) raw = {};
@@ -47,6 +55,12 @@ export function resolveConfig(raw) {
         timeoutMs: integerInRange(raw.timeoutMs, {
             name: 'timeoutMs',
             fallback: DEFAULT_TIMEOUT_MS,
+            min: 1,
+            max: Number.MAX_SAFE_INTEGER,
+        }),
+        finalDeliveryWaitMs: integerInRange(raw.finalDeliveryWaitMs, {
+            name: 'finalDeliveryWaitMs',
+            fallback: DEFAULT_FINAL_DELIVERY_WAIT_MS,
             min: 1,
             max: Number.MAX_SAFE_INTEGER,
         }),

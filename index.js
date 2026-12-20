@@ -490,6 +490,10 @@ function registerReviewHook(ctx, logger, state) {
                 // advice is the useful move; the final review can happen when the turn stops
                 // again after the model has seen it.
                 if (combined.signal?.aborted === true) return;
+                // A human message may have arrived while the periodic review was finishing. It
+                // owns the next step now; steering old advice beside it would answer the wrong
+                // request. Leave the advice for the next pre-step, which will drop it.
+                if (hasNextStep(agent)) return;
                 if (deliverPendingAtGate(state, logger, agent, turn)) return;
                 const remaining = deadline - Date.now();
                 if (remaining <= 0) {

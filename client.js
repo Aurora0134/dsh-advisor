@@ -1010,13 +1010,13 @@ window.__ModuleLoader__.load({
         zh: {
           'hero.switch': '顾问模式',
           'hero.switchHint': '由另一个模型审阅当前工作并给出建议。',
-          'hero.hint': '开启后，另一个模型会定期审阅当前工作，并在需要时把建议交给主模型。建议送达时，对话流里会留下一条可展开的记录。',
+          'hero.hint': '开启后，另一个模型会定期审阅当前工作。建议进入上下文时，对话流里会留下一条可展开的记录。',
           'hero.switchFailed': '切换失败，请重试',
         },
         en: {
           'hero.switch': 'Advisor mode',
           'hero.switchHint': 'A second model reviews the work in progress and advises the main model.',
-          'hero.hint': 'When on, a second model reviews the work at intervals and passes advice to the main model when needed. Each delivery leaves an expandable record in the conversation.',
+          'hero.hint': 'When on, a second model reviews the work at intervals. Advice appears as an expandable notice when it enters the conversation context.',
           'hero.switchFailed': 'Could not switch. Try again.',
         },
       }
@@ -1297,7 +1297,7 @@ window.__ModuleLoader__.load({
       .dsh-advisor-badge-dot{position:absolute;top:2px;right:2px;width:4px;height:4px;border-radius:50%;background:var(--dsw-alias-state-business-primary)}
       .dsh-advisor-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
       @container (max-width:540px){.dsh-advisor-badge-label{display:none}}
-      .dsh-advisor-panel{position:fixed;z-index:60;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));max-height:min(60vh,520px);overflow:auto;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:18px}
+      .dsh-advisor-panel{position:fixed;z-index:60;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(380px,calc(100vw - 24px));max-height:min(60vh,clamp(220px,60vh - 80px,440px));overflow:auto;padding:12px 14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);box-shadow:0 8px 24px var(--dsw-alias-bg-mask-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:18px}
       .dsh-advisor-panel-head{display:flex;align-items:center;gap:8px}
       .dsh-advisor-panel-title{font-size:13px;font-weight:600;line-height:20px}
       .dsh-advisor-panel-chip{flex:none;margin-left:auto;padding:0 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xs);color:var(--dsw-alias-label-caption);font-size:12px;line-height:16px}
@@ -1313,12 +1313,12 @@ window.__ModuleLoader__.load({
       .dsh-advisor-panel-item{display:flex;flex-direction:column;gap:2px;width:100%;box-sizing:border-box;padding:6px 8px;border:0;border-radius:var(--dsw-radius-xs);background:0 0;color:inherit;font:inherit;text-align:left;cursor:pointer}
       @media (hover:hover){.dsh-advisor-panel-item:hover{background:var(--dsw-alias-fill-tsp-secondary)}}
       .dsh-advisor-panel-item:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-      .dsh-advisor-panel-item-line{display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-caption)}
+      .dsh-advisor-panel-item-line{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-caption)}
       .dsh-advisor-panel-item-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .dsh-advisor-panel-item-delivery{flex:none;color:var(--dsw-alias-label-caption)}
       .dsh-advisor-panel-item-delivery[data-delivery="delivered"]{color:var(--dsw-alias-label-secondary)}
       .dsh-advisor-panel-item-delivery[data-delivery="not_delivered"]{color:var(--dsw-alias-state-error-primary)}
-      .dsh-advisor-panel-item-outcome{flex:none;margin-left:auto;color:var(--dsw-alias-label-secondary)}
+      .dsh-advisor-panel-item-outcome{min-width:0;margin-left:auto;color:var(--dsw-alias-label-secondary)}
       .dsh-advisor-panel-item-outcome[data-advice="true"]{color:var(--dsw-alias-state-business-primary)}
       .dsh-advisor-panel-item-outcome[data-failed="true"]{color:var(--dsw-alias-state-error-primary)}
       .dsh-advisor-panel-item-preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:16px}
@@ -1406,6 +1406,7 @@ window.__ModuleLoader__.load({
             // Work the Host has accepted but not started: a pre-delivery review queued behind a
             // periodic one. Without it the Session looks idle in the gap before it starts.
             pending: value.pending === true,
+            reviewRevision: Number.isFinite(value.reviewRevision) ? value.reviewRevision : 0,
             lastReviewAt: Number.isFinite(value.lastReviewAt) ? value.lastReviewAt : null,
             lastDeliveryAt: Number.isFinite(value.lastDeliveryAt) ? value.lastDeliveryAt : null,
           }
@@ -1424,6 +1425,7 @@ window.__ModuleLoader__.load({
           return same(left.reviewing, right.reviewing)
             && same(left.consulting, right.consulting)
             && left.pending === right.pending
+            && left.reviewRevision === right.reviewRevision
             && left.lastReviewAt === right.lastReviewAt
             && left.lastDeliveryAt === right.lastDeliveryAt
         }
@@ -1477,8 +1479,10 @@ window.__ModuleLoader__.load({
          */
         function deliveryLabel(t, review) {
           if (review.delivery === 'delivered' && Number.isFinite(review.deliveredAt)) {
-            return t('review.delivery.delivered') + ' · ' + agoLabel(t, review.deliveredAt)
+            return t('review.delivery.delivered') + ' · ' + new Date(review.deliveredAt).toTimeString().slice(0, 8)
           }
+          if (review.delivery === 'context') return t('review.delivery.context')
+          if (review.delivery === 'unconfirmed') return t('review.delivery.unconfirmed')
           if (review.delivery === 'pending' || review.delivery === 'delivering') {
             return t('review.delivery.pending')
           }
@@ -1668,7 +1672,7 @@ window.__ModuleLoader__.load({
             }
             const reviewMoved = reviewStamp !== null && reviewStamp !== seenReviewRef.current
             const deliveryMoved = deliveryStamp !== null && deliveryStamp !== seenDeliveryRef.current
-            if (!reviewMoved && !deliveryMoved) return
+            if (!reviewMoved && !deliveryMoved && previous?.reviewRevision === next.reviewRevision) return
             if (reviewMoved) seenReviewRef.current = reviewStamp
             if (deliveryMoved) seenDeliveryRef.current = deliveryStamp
             void feed.refresh(sessionId, true)
@@ -1873,7 +1877,7 @@ window.__ModuleLoader__.load({
           // reversed for display: the newest review sits at the top.
           const rows = reviews.slice(-PANEL_ROWS)
           const items = rows.map((review, index) => {
-            const key = String(review.at ?? 'review') + '-' + review.kind + '-' + index
+            const key = review.id ?? String(review.at ?? 'review') + '-' + review.kind + '-' + index
             const outcomeKey = feed.outcomeKey(review.outcome)
             const outcomeText = outcomeKey === undefined ? '' : t(outcomeKey)
             const delivery = deliveryLabel(t, review)
@@ -1901,6 +1905,9 @@ window.__ModuleLoader__.load({
                 delivery === '' ? null : h('span', {
                   className: 'dsh-advisor-panel-item-delivery',
                   'data-delivery': review.delivery,
+                  title: Number.isFinite(review.contextAt)
+                    ? t('review.delivery.context') + ' · ' + new Date(review.contextAt).toLocaleString()
+                    : undefined,
                 }, delivery),
                 outcomeText === '' ? null : h('span', {
                   className: 'dsh-advisor-panel-item-outcome',
@@ -2187,7 +2194,9 @@ window.__ModuleLoader__.load({
           'review.outcome.withheld': '顾问这次没有给出建议',
           'review.outcome.skipped_same_model': '顾问与主模型相同，未发起审阅',
           'review.empty': '这次审阅没有留下建议内容。',
-          'review.delivery.delivered': '已送达',
+          'review.delivery.delivered': '主模型已响应',
+          'review.delivery.context': '已进入上下文',
+          'review.delivery.unconfirmed': '未确认响应',
           'review.delivery.pending': '待送达',
           'review.delivery.not_delivered': '未送达',
         },
@@ -2206,7 +2215,9 @@ window.__ModuleLoader__.load({
           'review.outcome.withheld': 'The advisor had no advice this time',
           'review.outcome.skipped_same_model': 'Advisor matched the main model, so no review ran',
           'review.empty': 'This review left no advice.',
-          'review.delivery.delivered': 'Delivered',
+          'review.delivery.delivered': 'Model responded',
+          'review.delivery.context': 'In context',
+          'review.delivery.unconfirmed': 'Response unconfirmed',
           'review.delivery.pending': 'Pending',
           'review.delivery.not_delivered': 'Not delivered',
         },
@@ -2254,11 +2265,13 @@ window.__ModuleLoader__.load({
         if (outcome === '' && text === '') return undefined
         const at = Number.isFinite(raw.at) ? raw.at : undefined
         const delivery = raw.delivery === 'pending' || raw.delivery === 'delivering'
+          || raw.delivery === 'context' || raw.delivery === 'unconfirmed'
           || raw.delivery === 'delivered' || raw.delivery === 'not_delivered'
           ? raw.delivery
           : undefined
         const deliveredAt = Number.isFinite(raw.deliveredAt) ? raw.deliveredAt : undefined
-        return { kind, outcome, text, failed: raw.failed === true, at, delivery, deliveredAt }
+        const contextAt = Number.isFinite(raw.contextAt) ? raw.contextAt : undefined
+        return { id: readString(raw, 'id'), kind, outcome, text, failed: raw.failed === true, at, delivery, contextAt, deliveredAt }
       }
 
       /** The `advisor` Remote namespace, or undefined while the Host half is absent. */
@@ -2373,7 +2386,12 @@ window.__ModuleLoader__.load({
        */
       async function refreshReviews(ctx, sessionId, force = false) {
         const pending = sessionReads.get(sessionId)
-        if (pending !== undefined) return pending
+        if (pending !== undefined) {
+          if (!force) return pending
+          // The in-flight reply may have been captured before the latest status change.
+          await pending
+          if (sessionReads.has(sessionId)) return sessionReads.get(sessionId)
+        }
         const readAt = sessionReadAt.get(sessionId)
         if (!force && readAt !== undefined && Date.now() - readAt < READ_FRESH_MS) return
         const read = (async () => {

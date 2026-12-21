@@ -14,9 +14,7 @@
  * the `advisor` tool and its guidance section appear or disappear without a host restart.
  *
  * The advisor is a gain, never a dependency: every failure is logged and the main flow continues.
- * Nothing in this file writes a Session event - a plugin event type the Session log does not know
- * would make the conversation unopenable - so review outcomes stay in this plugin's memory and
- * reach the client through `listReviews`.
+ * Review outcomes stay in memory. Only usable advice enters the session as a runtime notice.
  *
  * @module dsh-advisor
  */
@@ -98,25 +96,27 @@ export function apply(ctx, config) {
         selections: undefined,
         reviews: new Map(),
         reviewedAt: new Map(),
+        work: new WeakMap(),
+        prepareReview: undefined,
         // What is running right now, for the Client's live status. The review rows report
         // finished work; this is the half a header needs while a call is still out.
         activity: createActivityBook(),
-        // sessionId -> { kind, promise }: the consultation in progress, so a second one of the same
-        // kind collapses and a pre-delivery review waits instead of being dropped.
+        consultations: new Map(),
+        // Only the owning turn may wait for or complete a review.
         inFlight: new Map(),
         // sessionId -> review rows whose advice has not reached the model yet. A mid-work review
         // lands here and the next pre-step puts it into the step's messages.
         pending: new Map(),
-        // messageId -> { sessionId, rows, stage, startedAt }: advice already handed to the runtime
-        // but not yet committed to the Session. A `session/event` listener turns it into the
-        // delivered state on the row and releases it.
+        // messageId -> { sessionId, row, inbox? }: advice already handed to the runtime
+        // and awaiting a corresponding main-model response.
         deliveries: new Map(),
         // reviewId -> the exact user message built for it, so a pre-step retried before the commit
         // reuses the same identity instead of adding a second copy.
         adviceMessages: new Map(),
-        // `${sessionId}:${turn}` for turns whose one pre-delivery review has already started.
-        finalReviewed: new Set(),
+        // One wait allowance per turn, even when mid-work advice causes another stop.
+        gates: new Map(),
         nextReviewId: 1,
+        nextRevision: 1,
     };
 
     // The two mode-dependent halves are one reloadable unit: a tool plus its guidance section, or
@@ -220,13 +220,38 @@ export function apply(ctx, config) {
         settings,
         loadModule: loadHostModule,
         onModeChange: switchMode,
+        onSelectionChange: (sessionId) => invalidateAdvice(state, sessionId),
     });
 
-    // The Session log is the authority on whether advice arrived: the row is complete only once
-    // the message is committed, and a turn that ends before that never delivered it.
+    // DSH claims its inbox before this hook. A mode change can dispose the review
+    // listener in between, so filtering stale claims must outlive either mode.
+    ctx.on('agent/pre-step', async (payload, next) => {
+        const decision = await next();
+        if (decision?.kind !== 'enter' || !payload?.agent) return decision;
+        const { agent, turn } = payload;
+        const sessionId = agent.session.id;
+        const interrupted = payload.signal?.aborted || hasUserMessageInDecision(decision) || hasFreshUserMessage(agent);
+        if (interrupted) dropSessionAdvice(state, sessionId);
+        if (decision.messages?.some((message) => message?.source?.kind === 'advisor')) {
+            const messages = decision.messages.filter((message) => {
+                if (message?.source?.kind !== 'advisor') return true;
+                const delivery = state.deliveries.get(message.id);
+                return delivery?.sessionId === sessionId && delivery.row.turn === turn && delivery.row.delivery === 'delivering';
+            });
+            return messages.length === decision.messages.length ? decision : { ...decision, messages };
+        }
+        if (interrupted) return decision;
+        return state.prepareReview?.(payload, decision) ?? decision;
+    });
+
+    // A committed notice precedes request construction. Only output from the matching
+    // assistant attempt confirms that the model responded with this notice in context.
     try {
         ctx.on('session/event', (session, event) => {
             observeSessionEvent(state, session, event);
+        });
+        ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+            observeResponse(state, agent, frame);
         });
     } catch (error) {
         logger?.warn?.('advisor: advice delivery cannot be observed in this host: ' + messageOf(error));
@@ -238,8 +263,8 @@ export function apply(ctx, config) {
         ctx.on('agent/disposed', ({ agent }) => {
             const sessionId = agent?.session?.id;
             if (typeof sessionId !== 'string' || sessionId === '') return;
-            dropSessionAdvice(state, sessionId);
-            clearFinalReviews(state, sessionId);
+            invalidateAdvice(state, sessionId);
+            state.gates.delete(sessionId);
         });
     } catch (error) {
         logger?.warn?.('advisor: advice delivery cannot be cleaned up on disposal: ' + messageOf(error));
@@ -250,6 +275,8 @@ export function apply(ctx, config) {
     try {
         ctx.on('agent/created', async ({ agent, source }) => {
             if (source !== 'startup') return;
+            const header = agent?.session?.header;
+            if (header?.origin === 'subagent' || header?.delegationDepth > 0) return;
             const sessionId = agent?.session?.id;
             if (typeof sessionId !== 'string' || sessionId === '') return;
             // Storage is optional. Without the service there is no stored preference to inherit,
@@ -344,6 +371,11 @@ async function adviseNow(ctx, logger, state, exec) {
         }
         // The header reads this book for its live state; the rows read the outcome afterwards, so
         // the run is recorded whatever way the call ends.
+        const calls = state.consultations.get(sessionId) ?? new Set();
+        const controller = new AbortController();
+        const combined = combineAbortSignals(exec?.signal, controller.signal);
+        calls.add(controller);
+        state.consultations.set(sessionId, calls);
         state.activity.startConsult(sessionId, Date.now());
         let settlement;
         try {
@@ -352,15 +384,22 @@ async function adviseNow(ctx, logger, state, exec) {
                 {
                     provider: route.provider,
                     model: route.model,
+                    effort: advisor.effort,
                     system: toolSystemPrompt(false),
                     messages: [advisorMessage(transcriptOf(agent.session))],
                     sessionId,
-                    signal: exec?.signal,
+                    signal: combined.signal,
                     supportsImages: false,
                 },
             ));
+            if (controller.signal.aborted) settlement = settleError(controller.signal.reason, { signal: controller.signal });
         } finally {
-            state.activity.endConsult(sessionId);
+            combined.release();
+            calls.delete(controller);
+            if (!calls.size) {
+                state.consultations.delete(sessionId);
+                state.activity.endConsult(sessionId);
+            }
         }
         recordReview(state, sessionId, 'tool', settlement);
         return resultTextForModel(settlement);
@@ -413,6 +452,7 @@ function registerReviewHook(ctx, logger, state) {
     const life = new AbortController();
     try {
         ctx.effect(() => () => {
+            state.prepareReview = undefined;
             life.abort(MODE_SWITCH_REASON);
             // Advice the old mode had not delivered belongs to a trigger that no longer exists.
             // The rows stay for the panel; their delivery state says they never arrived.
@@ -422,12 +462,14 @@ function registerReviewHook(ctx, logger, state) {
         logger?.warn?.('advisor: in-flight reviews cannot be stopped with this mode: ' + messageOf(error));
     }
 
-    ctx.on('agent/pre-step', async (payload, next) => {
-        const decision = await next();
+    ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+        if (message?.source?.kind !== 'user') return;
+        invalidateAdvice(state, agent.session.id, 'steered');
+    });
+
+    state.prepareReview = (payload, decision) => {
         try {
-            const agent = payload?.agent;
-            if (agent === undefined || agent === null) return decision;
-            if (decision?.kind !== 'enter' || payload.signal?.aborted === true || life.signal.aborted) return decision;
+            const { agent } = payload;
             const sessionId = agent.session.id;
             // A step is reviewed only while the mode is on and a model resolves; a session that is
             // on with no model chosen simply has nothing to review with, and is not an error.
@@ -451,7 +493,7 @@ function registerReviewHook(ctx, logger, state) {
             logger?.warn?.('advisor: the periodic review could not start: ' + messageOf(error));
         }
         return decision;
-    });
+    };
 
     // The last look before the answer goes out, when a finding can still change it. This is the
     // one place the main flow waits for the advisor; the wait is bounded by finalDeliveryWaitMs.
@@ -461,15 +503,19 @@ function registerReviewHook(ctx, logger, state) {
             if (agent === undefined || agent === null || life.signal.aborted) return;
             const sessionId = agent.session.id;
             if (state.selections.effective(sessionId) === undefined) return;
-            if (completedToolSteps(agent.session) === 0) return;
+            if (!hasTurnWork(state, agent.session, payload.turn)) return;
             // New work is already waiting: the turn is not closing, and this is not the last
             // moment. The next stop boundary will review the work that step produces.
-            if (hasNextStep(agent)) return;
+            if (hasNextStep(agent) || hasQueuedUserTurn(agent)) return;
             const turn = Number.isInteger(payload.turn) ? payload.turn : undefined;
-            const key = finalReviewKey(sessionId, turn);
-            if (state.finalReviewed.has(key)) return;
-
-            const deadline = Date.now() + state.settings.finalDeliveryWaitMs;
+            let gate = state.gates.get(sessionId);
+            if (!gate || gate.turn !== turn) {
+                gate = { turn, remaining: state.settings.finalDeliveryWaitMs, reviewed: false };
+                state.gates.set(sessionId, gate);
+            }
+            if (gate.reviewed || gate.remaining <= 0) return;
+            const generation = gate.generation;
+            const deadline = Date.now() + gate.remaining;
             const combined = combineAbortSignals(payload.signal, life.signal);
             const release = once(combined.release);
             try {
@@ -477,31 +523,41 @@ function registerReviewHook(ctx, logger, state) {
                 // A periodic review already outlived its own step. Give it the same bounded wait:
                 // if it produced advice, deliver that first; if it is still running, close the
                 // turn without a second, overlapping call.
-                const running = state.inFlight.get(sessionId);
+                let running = state.inFlight.get(sessionId);
+                if (running && running.turn !== turn) {
+                    cancelReview(state, sessionId);
+                    running = undefined;
+                }
                 if (running !== undefined && running.kind === 'mid') {
                     const waited = await waitFor(
                         running.promise,
                         combined.signal,
                         Math.max(0, deadline - Date.now()),
                     );
-                    if (waited !== 'done') return;
+                    if (waited !== 'done') {
+                        if (state.inFlight.get(sessionId) === running) {
+                            cancelReview(state, sessionId, waited === 'timeout' ? 'timed_out' : 'cancelled');
+                        }
+                        return;
+                    }
                 }
                 // The periodic review may have settled while this hook waited. Delivering its
                 // advice is the useful move; the final review can happen when the turn stops
                 // again after the model has seen it.
-                if (combined.signal?.aborted === true) return;
+                if (combined.signal?.aborted || state.gates.get(sessionId) !== gate || gate.generation !== generation) return;
                 // A human message may have arrived while the periodic review was finishing. It
                 // owns the next step now; steering old advice beside it would answer the wrong
                 // request. Leave the advice for the next pre-step, which will drop it.
-                if (hasNextStep(agent)) return;
-                if (deliverPendingAtGate(state, logger, agent, turn)) return;
+                if (hasNextStep(agent) || hasQueuedUserTurn(agent)) return;
                 const remaining = deadline - Date.now();
                 if (remaining <= 0) {
+                    dropSessionAdvice(state, sessionId);
                     logger?.warn?.('advisor: the pre-delivery review was skipped because the wait ran out');
                     return;
                 }
+                if (deliverPendingAtGate(state, logger, agent, turn)) return;
                 if (hasNextStep(agent)) return;
-                state.finalReviewed.add(key);
+                gate.reviewed = true;
                 const sinceSeq = Number.isInteger(agent.session?.seq) ? agent.session.seq : undefined;
                 const result = await review(
                     ctx,
@@ -524,7 +580,7 @@ function registerReviewHook(ctx, logger, state) {
                     markNotDelivered(state, sessionId, row);
                     return;
                 }
-                if (turn !== undefined && row.turn !== undefined && row.turn !== turn) {
+                if (state.gates.get(sessionId) !== gate || gate.generation !== generation || Date.now() >= deadline) {
                     markNotDelivered(state, sessionId, row);
                     return;
                 }
@@ -536,6 +592,7 @@ function registerReviewHook(ctx, logger, state) {
                 }
                 steerAdvice(state, logger, agent, row);
             } finally {
+                gate.remaining = Math.max(0, Math.min(gate.remaining, deadline - Date.now()));
                 release();
             }
         } catch (error) {
@@ -561,29 +618,47 @@ function registerReviewHook(ctx, logger, state) {
 async function review(ctx, logger, state, agent, kind, combined, options = {}) {
     const signals = combined ?? { signal: undefined, release: () => {} };
     const sessionId = agent.session.id;
-    // The pre-delivery review is the one that must happen: when a periodic review is still running
-    // it waits for that call and then reads the finished work. A periodic review is opportunistic,
-    // so it stands down while anything else is in flight and never queues up behind it.
     const running = state.inFlight.get(sessionId);
-    if (running !== undefined && (kind === 'mid' || running.kind === 'final')) {
+    if (running && running.turn !== options.turn) cancelReview(state, sessionId);
+    if (state.inFlight.has(sessionId)) {
         signals.release();
         return { status: 'skipped' };
     }
-    const pending = (running === undefined ? Promise.resolve() : running.promise).then(() => {
-        if (signals.signal?.aborted === true) return undefined;
-        return runReview(ctx, logger, state, agent, kind, signals.signal, options);
+    const controller = new AbortController();
+    const scoped = combineAbortSignals(signals.signal, controller.signal);
+    const pending = Promise.resolve().then(() => {
+        if (scoped.signal.aborted) return undefined;
+        return runReview(ctx, logger, state, agent, kind, scoped.signal, options);
     });
-    const entry = { kind, promise: pending };
+    const entry = { kind, turn: options.turn, controller, promise: pending };
     state.inFlight.set(sessionId, entry);
     try {
         const row = await pending;
         return { status: 'completed', row };
     } finally {
-        if (state.inFlight.get(sessionId) === entry) state.inFlight.delete(sessionId);
-        // The call this review composed a signal for is over, so its listeners come off the
-        // sources now instead of piling up on the mode's lifetime signal.
+        if (state.inFlight.get(sessionId) === entry) {
+            state.inFlight.delete(sessionId);
+            state.activity.endReview(sessionId);
+        }
+        scoped.release();
         signals.release();
     }
+}
+
+function cancelReview(state, sessionId, reason = 'cancelled') {
+    const running = state.inFlight.get(sessionId);
+    if (!running) return;
+    state.inFlight.delete(sessionId);
+    state.activity.endReview(sessionId);
+    running.controller.abort(reason);
+}
+
+function invalidateAdvice(state, sessionId, reason) {
+    const gate = state.gates.get(sessionId);
+    if (gate) gate.generation = (gate.generation ?? 0) + 1;
+    for (const call of state.consultations.get(sessionId) ?? []) call.abort(reason);
+    cancelReview(state, sessionId, reason);
+    dropSessionAdvice(state, sessionId);
 }
 
 /**
@@ -612,30 +687,23 @@ async function runReview(ctx, logger, state, agent, kind, signal, options = {}) 
         if (route === undefined) {
             return recordReview(state, sessionId, kind, { outcome: 'skipped_same_model', text: '', failed: false }, { turn });
         }
-        // From here to the outcome the header shows this Session as under review. The book is
-        // cleared in the finally below, whatever the call settles as.
         state.activity.startReview(sessionId, kind, Date.now());
-        let settled;
-        try {
-            settled = await consultAdvisor(
-                { llm: ctx.llm, logger, timeoutMs: options.timeoutMs ?? state.settings.timeoutMs },
-                {
-                    provider: route.provider,
-                    model: route.model,
-                    system: kind === 'final' ? finalReviewPrompt(false) : midWorkReviewPrompt(false),
-                    messages: [advisorMessage(transcriptOf(agent.session))],
-                    sessionId,
-                    signal,
-                    supportsImages: false,
-                },
-            );
-        } finally {
-            state.activity.endReview(sessionId);
-        }
-        const { settlement, durationMs } = settled;
+        const { settlement, durationMs } = await consultAdvisor(
+            { llm: ctx.llm, logger, timeoutMs: options.timeoutMs ?? state.settings.timeoutMs },
+            {
+                provider: route.provider,
+                model: route.model,
+                effort: advisor.effort,
+                system: kind === 'final' ? finalReviewPrompt(false) : midWorkReviewPrompt(false),
+                messages: [advisorMessage(transcriptOf(agent.session))],
+                sessionId,
+                signal,
+                supportsImages: false,
+            },
+        );
         // The switch landed while the advisor was answering; the answer belongs to the mode that
         // was disposed, so it is dropped rather than shown next to a mode that no longer runs it.
-        if (disposedByModeSwitch(signal)) return;
+        if (disposedByModeSwitch(signal) || (signal.aborted && !settlement.failed)) return;
         const row = recordReview(state, sessionId, kind, settlement, { turn });
         if (kind === 'mid' && row?.delivery === 'pending') {
             // Advice belongs to the turn that asked for the review. If the model has moved on, or
@@ -677,6 +745,7 @@ function recordReview(state, sessionId, kind, settlement, options = {}) {
     const outcome = typeof settlement?.outcome === 'string' ? settlement.outcome : 'provider_error';
     const row = {
         id: 'review-' + state.nextReviewId++,
+        revision: state.nextRevision++,
         kind,
         outcome,
         text: typeof settlement?.text === 'string' ? settlement.text : '',
@@ -714,12 +783,6 @@ function deliverPendingAtStep(state, agent, turn, decision) {
     const sessionId = agent.session.id;
     const list = state.pending.get(sessionId);
     if (list === undefined || list.length === 0) return decision;
-    // A human message is entering this step. Advice that was written before it answers an older
-    // request; it must not sit beside the new instruction as if it were still current.
-    if (hasUserMessageInDecision(decision)) {
-        dropSessionAdvice(state, sessionId);
-        return decision;
-    }
     prunePending(state, sessionId, turn);
     while (list.length > 0) {
         const row = list[0];
@@ -731,18 +794,13 @@ function deliverPendingAtStep(state, agent, turn, decision) {
         // A previous attempt may have reached the Session before this pre-step was retried. The
         // same message id in both places is the proof, so it is released instead of appended again.
         if (messageInSession(agent.session, message.id)) {
-            markDelivered(state, sessionId, row, Date.now());
+            markInContext(state, sessionId, row, Date.now());
             continue;
         }
         if (Array.isArray(decision.messages) && decision.messages.some((existing) => existing?.id === message.id)) {
             return decision;
         }
-        state.deliveries.set(message.id, {
-            sessionId,
-            rows: [row],
-            stage: row.kind,
-            startedAt: Date.now(),
-        });
+        state.deliveries.set(message.id, { sessionId, row });
         row.delivery = 'delivering';
         const messages = Array.isArray(decision.messages) ? decision.messages : [];
         return { ...decision, messages: [...messages, message] };
@@ -773,7 +831,7 @@ function deliverPendingAtGate(state, logger, agent, turn) {
         if (row.delivery === 'delivering') {
             const message = state.adviceMessages.get(row.id);
             if (message !== undefined && messageInSession(agent.session, message.id)) {
-                markDelivered(state, sessionId, row, Date.now());
+                markInContext(state, sessionId, row, Date.now());
             } else {
                 // The step this advice belonged to is gone and the message never landed.
                 markNotDelivered(state, sessionId, row);
@@ -833,12 +891,7 @@ function steerAdvice(state, logger, agent, row) {
     if (row.delivery === 'delivered' || row.delivery === 'delivering') return true;
     const sessionId = agent.session.id;
     const message = messageForRow(state, row);
-    state.deliveries.set(message.id, {
-        sessionId,
-        rows: [row],
-        stage: row.kind,
-        startedAt: Date.now(),
-    });
+    state.deliveries.set(message.id, { sessionId, row, inbox: agent.inbox });
     row.delivery = 'delivering';
     try {
         if (typeof agent.steer !== 'function') throw new Error('the agent cannot receive steering');
@@ -855,50 +908,72 @@ function steerAdvice(state, logger, agent, row) {
 /**
  * Read the Session log's delivery facts.
  *
- * A message is delivered when it is committed, not when it is handed to the inbox. The commit is
- * what the model's next request contains, and it is the only evidence that survives a cancellation.
- *
  * @param {object} state the plugin's mutable state
  * @param {object} session the session that committed the event
  * @param {object} event the committed event
  */
 function observeSessionEvent(state, session, event) {
     try {
+        if (event?.type === 'turn/start' || event?.type === 'tool/call') {
+            state.work.set(session, { turn: event.data.turn, usedTool: event.type === 'tool/call' });
+            return;
+        }
         if (event?.type === 'user/message') {
             const message = event.data;
             const delivery = state.deliveries.get(message?.id);
             if (delivery === undefined || delivery.sessionId !== session.id) return;
             const at = Number.isFinite(event.time) ? event.time : Date.now();
-            for (const row of delivery.rows) markDelivered(state, session.id, row, at);
-            state.deliveries.delete(message.id);
+            markInContext(state, session.id, delivery.row, at);
             return;
         }
         if (event?.type === 'turn/end') {
+            state.work.delete(session);
             // Anything still on its way at the end of a turn missed the moment it was written for.
+            cancelReview(state, session.id);
             dropSessionAdvice(state, session.id);
-            if (Number.isInteger(event.data?.turn)) {
-                state.finalReviewed.delete(finalReviewKey(session.id, event.data.turn));
-            }
+            state.gates.delete(session.id);
         }
     } catch {
         // Delivery bookkeeping is an observer of the log; it must never disturb the log.
     }
 }
 
-/** Record one advice row as delivered at a Session event's instant. */
-function markDelivered(state, sessionId, row, at) {
-    if (row.delivery !== 'delivered') {
-        row.delivery = 'delivered';
-        row.deliveredAt = Number.isFinite(at) ? at : Date.now();
-    }
+function markInContext(state, sessionId, row, at) {
+    row.delivery = 'context';
+    row.revision = state.nextRevision++;
+    row.contextAt = at;
     removePendingRow(state, sessionId, row);
-    forgetDelivery(state, row);
-    state.adviceMessages.delete(row.id);
+}
+
+function observeResponse(state, agent, frame) {
+    if (!frame?.attemptId || !state.deliveries.size) return;
+    const { session } = agent;
+    for (const [id, delivery] of state.deliveries) {
+        const { row, sessionId } = delivery;
+        if (sessionId !== session.id || row.delivery !== 'context') continue;
+        if (frame.type === 'start') {
+            delivery.attempt = (row.turn === undefined || frame.turn === row.turn) && messageInSession(session, id)
+                ? frame.attemptId : undefined;
+            continue;
+        }
+        if (delivery.attempt !== frame.attemptId) continue;
+        if (frame.type === 'end') delivery.attempt = undefined;
+        if (frame.type !== 'chunk') continue;
+        const chunk = frame.chunk;
+        if (!((chunk?.type === 'text-delta' || chunk?.type === 'reasoning-delta') && chunk.text)
+            && chunk?.type !== 'tool-call-delta' && chunk?.type !== 'block-end') continue;
+        row.delivery = 'delivered';
+        row.revision = state.nextRevision++;
+        row.deliveredAt = Number.isFinite(frame.time) ? frame.time : Date.now();
+        forgetDelivery(state, row);
+        state.adviceMessages.delete(row.id);
+    }
 }
 
 /** Record one advice row as never delivered. */
 function markNotDelivered(state, sessionId, row) {
-    if (row.delivery !== 'delivered') row.delivery = 'not_delivered';
+    if (row.delivery !== 'delivered') row.delivery = row.contextAt === undefined ? 'not_delivered' : 'unconfirmed';
+    row.revision = state.nextRevision++;
     removePendingRow(state, sessionId, row);
     forgetDelivery(state, row);
     state.adviceMessages.delete(row.id);
@@ -906,8 +981,16 @@ function markNotDelivered(state, sessionId, row) {
 
 /** Release the delivery entry that carries one row, if any. */
 function forgetDelivery(state, row) {
-    for (const [messageId, delivery] of state.deliveries) {
-        if (delivery.rows.includes(row)) state.deliveries.delete(messageId);
+    const id = state.adviceMessages.get(row.id)?.id;
+    const delivery = state.deliveries.get(id);
+    if (delivery === undefined) return;
+    state.deliveries.delete(id);
+    if (delivery.inbox && row.delivery === 'not_delivered') {
+        // Cancellation returns unstarted claims to nextTurn. Removing one writes a new event,
+        // which cannot re-enter the session/event callback that is closing this turn.
+        queueMicrotask(() => {
+            try { delivery.inbox.remove?.(id); } catch { /* the agent may already be detached */ }
+        });
     }
 }
 
@@ -943,10 +1026,9 @@ function dropSessionAdvice(state, sessionId) {
     const list = state.pending.get(sessionId) ?? [];
     for (const row of [...list]) markNotDelivered(state, sessionId, row);
     state.pending.delete(sessionId);
-    for (const [messageId, delivery] of state.deliveries) {
+    for (const delivery of state.deliveries.values()) {
         if (delivery.sessionId !== sessionId) continue;
-        for (const row of delivery.rows) markNotDelivered(state, sessionId, row);
-        state.deliveries.delete(messageId);
+        markNotDelivered(state, sessionId, delivery.row);
     }
 }
 
@@ -955,13 +1037,6 @@ function dropAllAdvice(state) {
     const sessions = new Set(state.pending.keys());
     for (const delivery of state.deliveries.values()) sessions.add(delivery.sessionId);
     for (const sessionId of sessions) dropSessionAdvice(state, sessionId);
-}
-
-/** Forget every pre-delivery review key a Session owns. */
-function clearFinalReviews(state, sessionId) {
-    for (const key of state.finalReviewed) {
-        if (key === sessionId || key.startsWith(sessionId + ':')) state.finalReviewed.delete(key);
-    }
 }
 
 /** Whether a turn has work waiting that the stop boundary must not step over. */
@@ -973,11 +1048,15 @@ function hasNextStep(agent) {
     }
 }
 
-/** Whether a human message is waiting for the next step. */
+function hasQueuedUserTurn(agent) {
+    return agent.inbox?.nextTurn?.some((message) => message?.source?.kind === 'user') === true;
+}
+
+/** Whether a human message is waiting for the next step or its own turn. */
 function hasFreshUserMessage(agent) {
     try {
-        return Array.isArray(agent.inbox?.nextStep)
-            && agent.inbox.nextStep.some((message) => message?.source?.kind === 'user');
+        return hasQueuedUserTurn(agent) || (Array.isArray(agent.inbox?.nextStep)
+            && agent.inbox.nextStep.some((message) => message?.source?.kind === 'user'));
     } catch {
         return false;
     }
@@ -1049,11 +1128,6 @@ function isReviewStillCurrent(ctx, agent, turn) {
     return current === undefined || current === turn;
 }
 
-/** The key of one turn's single pre-delivery review. */
-function finalReviewKey(sessionId, turn) {
-    return turn === undefined ? sessionId : sessionId + ':' + turn;
-}
-
 /**
  * The first meaningful line of a text, short enough for a context row's summary.
  * @param {string} text the advice
@@ -1123,17 +1197,31 @@ function evictStaleSessions(state) {
             dropSessionAdvice(state, oldest.value);
             state.reviews.delete(oldest.value);
             state.reviewedAt.delete(oldest.value);
-            clearFinalReviews(state, oldest.value);
+            state.gates.delete(oldest.value);
         }
         while (state.reviewedAt.size > MAX_TRACKED_SESSIONS) {
             const oldest = state.reviewedAt.keys().next();
             if (oldest.done === true) return;
             state.reviewedAt.delete(oldest.value);
-            clearFinalReviews(state, oldest.value);
+            state.gates.delete(oldest.value);
         }
     } catch {
         // Trimming is housekeeping: a failure here never affects a review.
     }
+}
+
+function hasTurnWork(state, session, turn) {
+    const work = state.work.get(session);
+    if (work && work.turn === turn) return work.usedTool;
+    // A plugin loaded mid-turn may have missed the start and tool events.
+    if (Number.isInteger(turn) && session.seq > 0 && typeof session.eventAt === 'function') {
+        for (let i = session.seq - 1; i >= 0; i--) {
+            const event = session.eventAt(i);
+            if (event?.type === 'tool/call' && event.data.turn === turn) return true;
+            if (event?.type === 'turn/start' || event?.type === 'turn/end') return false;
+        }
+    }
+    return completedToolSteps(session) > 0;
 }
 
 /**
@@ -1312,7 +1400,7 @@ function registerRemoteService(ctx, logger, state) {
          * periodic one, or advice waiting for the next step, has started nothing yet and would
          * otherwise look like an idle Session.
          * @param {object} request the Session to read
-         * @returns {Promise<{ reviewing: object|null, consulting: object|null, pending: boolean, lastReviewAt: number|null, lastDeliveryAt: number|null }>}
+         * @returns {Promise<{ reviewing: object|null, consulting: object|null, pending: boolean, reviewRevision: number, lastReviewAt: number|null, lastDeliveryAt: number|null }>}
          */
         async getActivity(request) {
             const sessionId = sessionIdOf(request);
@@ -1321,7 +1409,9 @@ function registerRemoteService(ctx, logger, state) {
             const rows = state.reviews.get(sessionId) ?? [];
             const newest = rows.length === 0 ? undefined : rows[rows.length - 1];
             let lastDeliveryAt = null;
+            let reviewRevision = 0;
             for (const row of rows) {
+                reviewRevision = Math.max(reviewRevision, row.revision);
                 if (!Number.isFinite(row.deliveredAt)) continue;
                 if (lastDeliveryAt === null || row.deliveredAt > lastDeliveryAt) lastDeliveryAt = row.deliveredAt;
             }
@@ -1332,6 +1422,7 @@ function registerRemoteService(ctx, logger, state) {
                     || state.inFlight.has(sessionId)
                     || state.pending.has(sessionId)
                     || hasOutstandingDelivery(state, sessionId),
+                reviewRevision,
                 lastReviewAt: newest !== undefined && Number.isFinite(newest.at) ? newest.at : null,
                 lastDeliveryAt,
             };

@@ -31,7 +31,7 @@ const EXPIRED = Object.freeze({ expired: true });
  *
  * @param {{ llm?: object, nowMs?: () => number, logger?: object, timeoutMs?: number }} deps
  *   the LLM runtime plus optional clock, logger and timeout
- * @param {{ provider?: string, model?: string, system?: string, messages?: Array<object>,
+ * @param {{ provider?: string, model?: string, effort?: string, system?: string, messages?: Array<object>,
  *   sessionId?: string, signal?: AbortSignal, supportsImages?: boolean }} request
  *   the advisor route and the request built from the transcript. `supportsImages` is a prompt
  *   concern and is not read here; the caller uses it when it builds the transcript.
@@ -100,27 +100,40 @@ async function consult(deps, request) {
     // The controller is ours: the timeout aborts it, and the caller's signal is forwarded into it
     // so one signal reaches the runtime while the other keeps its own meaning.
     const controller = new AbortController();
-    const forward = () => {
-        try {
-            controller.abort(external?.reason);
-        } catch {
-            controller.abort();
-        }
-    };
-    external?.addEventListener?.('abort', forward, { once: true });
-
     let timer;
+    let forward;
     const expiry = new Promise((resolve) => {
+        forward = () => {
+            resolve({ kind: 'cancelled' });
+            controller.abort(external.reason);
+        };
+        external?.addEventListener?.('abort', forward, { once: true });
         timer = setTimeout(() => {
             resolve(EXPIRED);
-            forward();
+            controller.abort();
         }, timeoutOf(deps));
     });
 
     try {
+        let effort = nonEmptyString(request.effort);
+        if (effort && typeof llm.resolveModelInfo === 'function') {
+            const lookup = async () => {
+                try {
+                    const info = await llm.resolveModelInfo(settings.provider, settings.model, controller.signal);
+                    return info.reasoning?.efforts?.some((level) => level.id === effort);
+                } catch {
+                    return false;
+                }
+            };
+            const supported = await Promise.race([lookup(), expiry]);
+            if (supported === EXPIRED) return settleError(timeoutError(timeoutOf(deps)), { timedOut: true });
+            if (external?.aborted) return settleAborted(external);
+            if (!supported) effort = undefined;
+        }
         const options = Object.freeze({
             provider: settings.provider,
             model: settings.model,
+            ...(effort ? { reasoningEffort: effort } : {}),
             system: settings.system,
             messages: Object.freeze([...settings.messages]),
             temperature: 0,
@@ -136,6 +149,7 @@ async function consult(deps, request) {
         if (raced === EXPIRED) {
             return settleError(timeoutError(timeoutOf(deps)), { timedOut: true });
         }
+        if (raced.kind === 'cancelled') return settleAborted(external);
         if (raced.kind === 'failure') return failed(raced.error, external);
         return conclusion(raced.result, external);
     } finally {

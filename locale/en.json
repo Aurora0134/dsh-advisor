@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Advisor",
-    "description": "A second model reviews the same session transcript on its own call and advises the main model. Pick the advisor model in the advisor row of the model menu, or turn the advisor on and off from the New Session row and the Advisor mode switch beside the creator-mode switch. The advisor receives no images. Periodic advice reaches the main model in a later step or before delivery, and each delivery leaves an expandable record in the conversation. None in the advisor row means this session has no advisor model; the advisor mode stays on.",
+    "description": "A second model independently reviews the session transcript and advises the main model. The advisor receives no images. Advice appears as an expandable notice when it enters the conversation context. The header panel shows whether the main model responded. New top-level sessions remember the last switch and model selection. Selecting None leaves advisor mode on.",
     "detail": "docs/DETAIL.md"
   }
 }

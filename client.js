@@ -103,18 +103,22 @@ window.__ModuleLoader__.load({
     /** One Client part, kept in its own scope so its helpers stay private. */
     const advisorRow = (() => {
       /**
-       * 模型菜单里的「顾问」行：左侧标签、右侧当前顾问模型、最右 chevron。
-       * 点开在本行下方展开模型列表，首行「无」表示这一行没有顾问模型；
-       * 悬停（或键盘聚焦）某个模型行时，在其右侧展开推理强度飞出层。
+       * 模型菜单里的顾问入口行与它的二级面板。
        *
-       * 这一行只在会话的顾问模式开启时出现，模式由 hero 开关打开；模式未知或关闭时整行不渲染。
+       * 入口行只显示当前顾问模型，点击后由宿主打开同一张卡片里的 pane；完整模型列表、
+       * 选择写入与推理强度飞出层都在 pane 内。pane 由宿主放进可滚动的容器，列表
+       * 不再受根菜单卡片高度上限的影响。
+       *
+       * 入口只在会话的顾问模式开启时出现；模式未知或关闭时整行不渲染。
        *
        * 这是 client 半的一个 part，只导出 mount(ctx, shared) 与自己的文案；
        * locale 合并与入口注册由 client.js 负责。
        */
       
       const SLOT = 'conversation.input.model.options'
+      const PANE_SLOT = 'conversation.input.model.pane'
       const ENTRY_ID = 'advisor'
+      const PANE_KEY = 'advisor'
       const STYLE_ID = 'dsh-advisor-row-style'
       /**
        * 菜单行自身的排版，写成行内声明。
@@ -173,10 +177,6 @@ window.__ModuleLoader__.load({
       }
       
       const CSS = `
-      .dsh-advisor-cell {
-        display: flex;
-        flex-direction: column;
-      }
       .dsh-advisor-row {
         display: flex;
         align-items: center;
@@ -195,17 +195,6 @@ window.__ModuleLoader__.load({
         line-height: 20px;
         text-align: left;
         cursor: pointer;
-      }
-      /* The menu styles its own buttons, and it wins over this class whatever the specificity
-         shuffle, so the native typography is declared here as final. Values are the native root
-         cells of this menu: 13px/20px at weight 400 in the inherited family. */
-      .dsh-advisor-cell .dsh-advisor-row,
-      .dsh-advisor-cell .dsh-advisor-row-label,
-      .dsh-advisor-cell .dsh-advisor-row-value {
-        font-family: inherit !important;
-        font-size: 13px !important;
-        font-weight: 400 !important;
-        line-height: 20px !important;
       }
       .dsh-advisor-row:hover:not(:disabled) {
         background: var(--dsw-alias-interactive-bg-hover);
@@ -235,20 +224,19 @@ window.__ModuleLoader__.load({
         height: 12px;
         color: var(--dsw-alias-label-tertiary);
       }
-      .dsh-advisor-list {
+      .dsh-advisor-pane {
         display: flex;
         flex-direction: column;
-        max-height: min(320px, calc(100dvh - 200px));
-        overflow-y: auto;
         padding: 4px 0 2px;
+        outline: none;
       }
       .dsh-advisor-group-title {
         padding: 6px 8px 2px;
         font-size: 12px;
         color: var(--dsw-alias-label-tertiary);
       }
-      /* Element-qualified menu rules outrank a single class, so the list rows are scoped to the cell. */
-      .dsh-advisor-cell .dsh-advisor-item {
+      /* Element-qualified menu rules outrank a single class, so the pane rows are scoped to it. */
+      .dsh-advisor-pane .dsh-advisor-item {
         display: flex;
         align-items: center;
         gap: 8px;
@@ -275,9 +263,9 @@ window.__ModuleLoader__.load({
         cursor: default;
         opacity: 0.5;
       }
-      /* Element-qualified menu rules outrank a single class, so the list rows are scoped to the cell. */
-      .dsh-advisor-cell .dsh-advisor-item,
-      .dsh-advisor-cell .dsh-advisor-item-label {
+      /* Element-qualified menu rules outrank a single class, so the pane rows are scoped to it. */
+      .dsh-advisor-pane .dsh-advisor-item,
+      .dsh-advisor-pane .dsh-advisor-item-label {
         font-family: inherit !important;
         font-size: 13px !important;
         font-weight: 400 !important;
@@ -515,7 +503,7 @@ window.__ModuleLoader__.load({
           strokeLinecap: 'round',
           strokeLinejoin: 'round',
           'aria-hidden': 'true',
-        }, h('path', { d: 'M2.5 4.5L6 8l3.5-3.5' }))
+        }, h('path', { d: 'M4.5 2.5L8 6l-3.5 3.5' }))
       }
       
       function checkIcon(h, className) {
@@ -551,57 +539,71 @@ window.__ModuleLoader__.load({
         return { left: left + 'px', top: top + 'px' }
       }
       
-      function createAdvisorRow(ctx, shared) {
+      /**
+       * 顾问入口行与二级面板。
+       *
+       * 入口行只显示当前选择，点击打开宿主的面板插槽；完整模型列表、选择写入与
+       * 推理强度飞出层都在 pane 里。面板由宿主放进可滚动的容器，列表高度不再
+       * 受根菜单卡片的 360px 上限影响，最后一项可以滚到。
+       *
+       * 入口只在会话的顾问模式开启时出现；模式未知或关闭时整行不渲染。
+       *
+       * 这是 client 半的一个 part，只导出 mount(ctx, shared) 与自己的文案；
+       * locale 合并与入口注册由 client.js 负责。
+       */
+      function createAdvisorComponents(ctx, shared) {
         const React = shared.React
         const h = shared.h === undefined ? React.createElement : shared.h
         const useLayoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
         const fallbackT = (key) => key
         const catalog = createCatalog(ctx)
-      
-        return function AdvisorRow(props) {
-          const t = typeof props.t === 'function' ? props.t : (typeof shared.t === 'function' ? shared.t : fallbackT)
-          const sessionId = props.sessionId
-          const locked = props.locked === true
-          const dismiss = typeof props.dismiss === 'function' ? props.dismiss : undefined
-          const reportFailure = typeof props.reportFailure === 'function' ? props.reportFailure : undefined
-      
-          const alive = React.useRef(true)
-          const closeTimer = React.useRef(null)
-          const flyoutRef = React.useRef(null)
-          // 飞出层由键盘打开时，用来把焦点送回触发它的模型行。
-          const anchorRef = React.useRef(null)
-          const firstEffortRef = React.useRef(null)
-          // 键盘进入飞出层时置位，等飞出层真正挂载后再搬焦点。
-          const pendingFocus = React.useRef(false)
-          const [selection, setSelection] = React.useState(null)
-          // 顾问模式是否开启。undefined 表示本轮还没读到 Host 的状态：此时整行不渲染，
-          // 避免先闪出一行、再因为模式其实是关的而消失。
-          const [modeOn, setModeOn] = React.useState(undefined)
+        // 按会话缓存最近一次读到的状态。宿主从 pane 返回根页时只在 commit 后查一次
+        // `[data-model-menu-pane]`，入口若还停在「模式未知」就会错过焦点归还。
+        const statuses = shared.statuses instanceof Map ? shared.statuses : new Map()
+
+        const translatorOf = (props) => typeof props.t === 'function'
+          ? props.t
+          : (typeof shared.t === 'function' ? shared.t : fallbackT)
+
+        const cachedStatus = (sessionId) => {
+          if (typeof sessionId !== 'string' || sessionId === '') return undefined
+          return statuses.get(sessionId)
+        }
+
+        const rememberStatus = (sessionId, modeOn, selection) => {
+          if (typeof sessionId !== 'string' || sessionId === '') return
+          statuses.set(sessionId, { modeOn, selection })
+        }
+
+        /**
+         * 模式标志、选择与模型目录。入口和 pane 各自挂载，每次挂载都重读 Host；
+         * 读到的结果写进按会话的缓存，入口从 pane 返回时才能同步渲染出按钮。
+         */
+        function useSelectionState(sessionId) {
+          const cached = cachedStatus(sessionId)
+          const [modeOn, setModeOn] = React.useState(cached === undefined ? undefined : cached.modeOn)
+          const [selection, setSelection] = React.useState(cached === undefined ? null : cached.selection)
           const [models, setModels] = React.useState(catalog.peek())
-          const [open, setOpen] = React.useState(false)
-          const [busy, setBusy] = React.useState(false)
-          const [note, setNote] = React.useState(null)
-          // { key, rect } — 当前展开推理强度飞出层的模型行
-          const [flyout, setFlyout] = React.useState(null)
-        
+          const alive = React.useRef(true)
+
           React.useEffect(() => {
             alive.current = true
             return () => {
               alive.current = false
-              if (closeTimer.current !== null) {
-                clearTimeout(closeTimer.current)
-                closeTimer.current = null
-              }
             }
           }, [])
-      
-          /**
-           * 把一次 getSelection 的读结果落到本行：模式标志决定这一行是否存在，
-           * 选择决定右侧显示哪个模型。读失败时按「模式未知」处理，整行不渲染。
-           */
+
           const applyStatus = (response) => {
-            setModeOn(response.ok ? response.enabled === true : undefined)
-            setSelection(response.ok ? response.selection : null)
+            if (response.ok !== true) {
+              statuses.delete(sessionId)
+              setModeOn(undefined)
+              setSelection(null)
+              return
+            }
+            const nextMode = response.enabled === true
+            rememberStatus(sessionId, nextMode, response.selection)
+            setModeOn(nextMode)
+            setSelection(response.selection)
           }
 
           React.useEffect(() => {
@@ -616,7 +618,7 @@ window.__ModuleLoader__.load({
               cancelled = true
             }
           }, [sessionId])
-      
+
           React.useEffect(() => {
             let cancelled = false
             catalog.load().then((value) => {
@@ -627,7 +629,117 @@ window.__ModuleLoader__.load({
               cancelled = true
             }
           }, [])
-      
+
+          const updateSelection = (next) => {
+            setSelection(next)
+            const known = cachedStatus(sessionId)
+            rememberStatus(sessionId, known === undefined ? true : known.modeOn, next)
+          }
+
+          return { modeOn, selection, models, updateSelection }
+        }
+
+        /** 根菜单里的入口行：只读状态，点击打开宿主二级面板。 */
+        function AdvisorEntry(props) {
+          const t = translatorOf(props)
+          const sessionId = props.sessionId
+          const locked = props.locked === true
+          const openPane = props.openPane
+          const { modeOn, selection, models } = useSelectionState(sessionId)
+
+          // 模式未知或关闭时整行不渲染；openPane 缺席说明宿主不支持面板，
+          // 此时也不留一个点不动的入口。
+          if (modeOn !== true || typeof openPane !== 'function') return null
+
+          const title = t('row.title')
+          const valueText = selection === null ? t('row.none') : (modelLabelOf(models, selection) ?? selection.model)
+          return h('button', {
+            type: 'button',
+            role: 'menuitem',
+            className: 'dsh-advisor-row',
+            'data-model-menu-pane': PANE_KEY,
+            // The menu styles the buttons it owns and that styling reaches this row; an inline
+            // declaration is the one form it cannot outrank.
+            style: { fontFamily: 'inherit', fontSize: '13px', fontWeight: 400, lineHeight: '20px' },
+            disabled: locked,
+            onClick: () => {
+              if (locked) return
+              try {
+                openPane({ key: PANE_KEY, title })
+              } catch (error) {
+                console.error('[dsh-advisor] could not open the advisor pane:', error)
+              }
+            },
+          },
+            h('span', { className: 'dsh-advisor-row-label', style: { fontSize: '13px', lineHeight: '20px' } }, title),
+            h('span', { className: 'dsh-advisor-row-value', style: { fontSize: '13px', lineHeight: '20px' } }, valueText),
+            chevronIcon(h))
+        }
+
+        /** 宿主的二级面板：完整模型列表、选择写入与推理强度飞出层。 */
+        function AdvisorPane(props) {
+          const t = translatorOf(props)
+          const sessionId = props.sessionId
+          const locked = props.locked === true
+          const dismiss = typeof props.dismiss === 'function' ? props.dismiss : undefined
+          const reportFailure = typeof props.reportFailure === 'function' ? props.reportFailure : undefined
+          const { selection, models, updateSelection } = useSelectionState(sessionId)
+
+          const alive = React.useRef(true)
+          const paneRef = React.useRef(null)
+          const closeTimer = React.useRef(null)
+          const flyoutRef = React.useRef(null)
+          // 飞出层由键盘打开时，用来把焦点送回触发它的模型行。
+          const anchorRef = React.useRef(null)
+          const firstEffortRef = React.useRef(null)
+          // 键盘进入飞出层时置位，等飞出层真正挂载后再搬焦点。
+          const pendingFocus = React.useRef(false)
+          const scrolledToChecked = React.useRef(false)
+          const [busy, setBusy] = React.useState(false)
+          const [note, setNote] = React.useState(null)
+          // { key, rect } — 当前展开推理强度飞出层的模型行
+          const [flyout, setFlyout] = React.useState(null)
+
+          React.useEffect(() => {
+            alive.current = true
+            return () => {
+              alive.current = false
+              if (closeTimer.current !== null) {
+                clearTimeout(closeTimer.current)
+                closeTimer.current = null
+              }
+            }
+          }, [])
+
+          // 宿主在面板切换后只在 commit 之后查一次入口；这里把焦点放进面板容器，
+          // 让方向键由宿主继续接管，同时避免自动聚焦模型行时立刻弹出推理飞出层。
+          useLayoutEffect(() => {
+            const node = paneRef.current
+            if (node === null) return
+            const active = typeof document === 'undefined' ? null : document.activeElement
+            if (active !== null && node.contains(active)) return
+            try {
+              node.focus({ preventScroll: true })
+            } catch {
+              try {
+                node.focus()
+              } catch {
+                /* 焦点进不来时鼠标仍可用 */
+              }
+            }
+          }, [])
+
+          // 当前模型可能落在滚动区外，面板打开后先把它带进视野，但不抢焦点。
+          useLayoutEffect(() => {
+            if (scrolledToChecked.current) return
+            const node = paneRef.current
+            if (node === null) return
+            const checked = node.querySelector('[role="menuitemradio"][aria-checked="true"]')
+            if (checked === null || typeof checked.scrollIntoView !== 'function') return
+            scrolledToChecked.current = true
+            checked.scrollIntoView({ block: 'nearest' })
+          }, [models])
+
           // 把键盘进入时暂存的焦点搬到第一个推理强度项。
           useLayoutEffect(() => {
             if (flyout === null || flyoutRef.current === null) return
@@ -641,13 +753,13 @@ window.__ModuleLoader__.load({
               /* 焦点搬不过去时飞出层仍可用鼠标操作 */
             }
           })
-      
+
           const cancelClose = () => {
             if (closeTimer.current === null) return
             clearTimeout(closeTimer.current)
             closeTimer.current = null
           }
-      
+
           const scheduleClose = () => {
             cancelClose()
             closeTimer.current = setTimeout(() => {
@@ -655,14 +767,14 @@ window.__ModuleLoader__.load({
               if (alive.current) setFlyout(null)
             }, FLYOUT_CLOSE_DELAY)
           }
-      
+
           const openFlyout = (key, element) => {
             cancelClose()
             if (element === null || element === undefined || typeof element.getBoundingClientRect !== 'function') return
             setFlyout({ key, rect: element.getBoundingClientRect() })
           }
-      
-          // 飞出层坐标取自打开瞬间，宿主列表滚动后就会与模型行脱位。
+
+          // 飞出层坐标取自打开瞬间，面板滚动后就会与模型行脱位。
           // 滚动事件不冒泡，用捕获阶段监听，滚动时直接收起，比追着重算坐标更稳。
           React.useEffect(() => {
             if (flyout === null || typeof window === 'undefined') return undefined
@@ -677,7 +789,7 @@ window.__ModuleLoader__.load({
               window.removeEventListener('resize', close)
             }
           }, [flyout])
-      
+
           /** 从模型行用键盘进入飞出层：飞出层在 DOM 末尾，Tab 顺序接不上，只能显式搬焦点。 */
           const focusFlyout = (element) => {
             anchorRef.current = element
@@ -692,7 +804,7 @@ window.__ModuleLoader__.load({
               }
             }
           }
-      
+
           const closeFlyoutAndRestore = () => {
             cancelClose()
             setFlyout(null)
@@ -706,32 +818,7 @@ window.__ModuleLoader__.load({
               }
             }
           }
-      
-          const refreshSelection = () => {
-            const api = selectionApi(ctx)
-            if (!api.available || sessionId === undefined || sessionId === null) return
-            api.get(sessionId).then((response) => {
-              if (!alive.current) return
-              applyStatus(response)
-            })
-          }
-      
-          const toggle = () => {
-            if (locked || busy) return
-            const next = !open
-            setOpen(next)
-            cancelClose()
-            setFlyout(null)
-            if (next) {
-              setNote(null)
-              refreshSelection()
-              catalog.load().then((value) => {
-                if (!alive.current) return
-                if (value !== undefined) setModels(value)
-              })
-            }
-          }
-      
+
           /**
            * 重选同一个模型时保留既有的可丢弃参数（推理强度、上下文窗口），
            * 换模型时不带过去——旧模型的参数对新模型没有意义。
@@ -747,8 +834,8 @@ window.__ModuleLoader__.load({
             if (contextWindow !== undefined) merged.contextWindow = contextWindow
             return merged
           }
-      
-          /** 提交选择：先按可丢弃参数规则收敛，再写入。成功后收起菜单并关闭宿主菜单。 */
+
+          /** 提交选择：先按可丢弃参数规则收敛，再写入。成功后关闭宿主菜单。 */
           const choose = (next) => {
             if (locked || busy) return
             const api = selectionApi(ctx)
@@ -771,15 +858,14 @@ window.__ModuleLoader__.load({
                   try {
                     reportFailure(message)
                   } catch {
-                    /* 上报失败不影响本行呈现 */
+                    /* 上报失败不影响面板呈现 */
                   }
                 }
                 return
               }
-              setSelection(response.selection === undefined ? payload : response.selection)
+              updateSelection(response.selection === undefined ? payload : response.selection)
               cancelClose()
               setFlyout(null)
-              setOpen(false)
               if (dismiss !== undefined) {
                 try {
                   dismiss()
@@ -789,11 +875,9 @@ window.__ModuleLoader__.load({
               }
             })
           }
-      
-          const valueText = selection === null ? t('row.none') : (modelLabelOf(models, selection) ?? selection.model)
-      
+
           // 提交期间用 aria-disabled 而不是 disabled：后者会让当前焦点元素失效，
-          // 键盘用户的焦点会掉回 body。点击在 onSelect 里由 busy 拦下。
+          // 键盘用户的焦点会掉回 body。点击在 choose 里由 busy / locked 拦下。
           const item = (key, label, checked, onSelect, options) => h('button', {
             key,
             type: 'button',
@@ -801,7 +885,7 @@ window.__ModuleLoader__.load({
             style: ITEM_STYLE,
             role: 'menuitemradio',
             'aria-checked': checked,
-            'aria-disabled': busy,
+            'aria-disabled': busy || locked,
             onClick: () => onSelect(),
             onMouseEnter: options === undefined || options.onMouseEnter === undefined ? undefined : options.onMouseEnter,
             onFocus: options === undefined || options.onFocus === undefined ? undefined : options.onFocus,
@@ -810,7 +894,7 @@ window.__ModuleLoader__.load({
             onKeyDown: options === undefined || options.onKeyDown === undefined ? undefined : options.onKeyDown,
           }, h('span', { className: 'dsh-advisor-item-check' }, checked ? checkIcon(h, 'dsh-advisor-item-check') : null),
             h('span', { className: 'dsh-advisor-item-label', style: { fontSize: '13px', lineHeight: '18px' } }, label))
-      
+
           const listItems = [item('none', t('row.none'), selection === null, () => choose(null), {
             onMouseEnter: scheduleClose,
             onFocus: scheduleClose,
@@ -857,7 +941,7 @@ window.__ModuleLoader__.load({
           if (listItems.length === 1) {
             listItems.push(h('div', { key: 'empty', className: 'dsh-advisor-note' }, t('row.empty')))
           }
-      
+
           const flyoutNode = flyout === null ? null : (() => {
             const key = flyout.key
             if (key.indexOf('model:') !== 0) return null
@@ -879,7 +963,7 @@ window.__ModuleLoader__.load({
                 style: ITEM_STYLE,
                 role: 'menuitemradio',
                 'aria-checked': checked,
-                'aria-disabled': busy,
+                'aria-disabled': busy || locked,
                 onClick: () => choose({ provider, model: modelId, effort: effort.id }),
                 onMouseEnter: cancelClose,
                 onFocus: cancelClose,
@@ -918,36 +1002,26 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-advisor-flyout-title' }, t('row.effortTitle')),
               entries)
           })()
-      
-          // 顾问行是「选模型」的地方，只属于已开启顾问模式的会话；模式未知时也不渲染。
-          if (modeOn !== true) return null
 
-          return h('div', { className: 'dsh-advisor-cell' },
-            h('button', {
-              type: 'button',
-              className: 'dsh-advisor-row',
-              // The menu styles the buttons it owns, and that styling reached this row instead of
-              // the class: the row came out a size larger than its neighbours. An inline declaration
-              // is the one form the menu cannot outrank, so the native 13px/20px is set here too.
-              style: { fontFamily: 'inherit', fontSize: '13px', fontWeight: 400, lineHeight: '20px' },
-              'aria-haspopup': 'menu',
-              'aria-expanded': open,
-              disabled: locked,
-              onClick: toggle,
+          return h(React.Fragment, null,
+            h('div', {
+              ref: paneRef,
+              className: 'dsh-advisor-pane',
+              role: 'menu',
+              'aria-label': t('row.title'),
+              tabIndex: -1,
             },
-              h('span', { className: 'dsh-advisor-row-label', style: { fontSize: '13px', lineHeight: '20px' } }, t('row.title')),
-              h('span', { className: 'dsh-advisor-row-value', style: { fontSize: '13px', lineHeight: '20px' } }, valueText),
-              chevronIcon(h)),
-            open
-              ? h('div', { className: 'dsh-advisor-list', role: 'menu', 'aria-label': t('row.title') },
-                listItems,
-                note === null ? null : h('div', { className: 'dsh-advisor-note', 'data-tone': note.tone }, note.text))
-              : null,
+              listItems,
+              note === null ? null : h('div', { className: 'dsh-advisor-note', 'data-tone': note.tone }, note.text)),
             flyoutNode)
         }
+
+        return { AdvisorEntry, AdvisorPane }
       }
-      
+
       /**
+       * Register the menu entry and its detail pane. Both registrations are guarded
+       * separately: one failing must not take the other, or the host menu, down.
        * @param {object} ctx 插件上下文（携带 slots）
        * @param {{ React: object, h: Function, NS: string, t: Function }} shared
        */
@@ -957,10 +1031,11 @@ window.__ModuleLoader__.load({
           return
         }
         ensureStyles()
-        const AdvisorRow = createAdvisorRow(ctx, shared)
-        // 注册失败只意味着顾问行不出现，绝不能连累宿主菜单。
+        const { AdvisorEntry, AdvisorPane } = createAdvisorComponents(ctx, shared)
+
+        // 注册失败只意味着对应的入口或面板不出现，绝不能连累宿主菜单。
         // 回调可能在插槽稍后才声明时才执行，因此内层同样要兜住，不能只包外层。
-        const register = () => {
+        const registerEntry = () => {
           try {
             return ctx.slots.inject(SLOT, () => ctx.slots.register(
               {
@@ -971,23 +1046,44 @@ window.__ModuleLoader__.load({
                 // 会话作用域插槽的标准 props 已带 sessionId；插槽额外给出时再补一份。
                 inject: (sessionId) => (typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
               },
-              AdvisorRow,
+              AdvisorEntry,
             ))
           } catch (error) {
-            console.error('[dsh-advisor] advisor row registration failed:', error)
+            console.error('[dsh-advisor] advisor entry registration failed:', error)
             return undefined
           }
         }
+
+        const registerPane = () => {
+          try {
+            return ctx.slots.inject(PANE_SLOT, () => ctx.slots.register(
+              {
+                name: PANE_SLOT,
+                key: PANE_KEY,
+                locale: shared.NS,
+              },
+              AdvisorPane,
+            ))
+          } catch (error) {
+            console.error('[dsh-advisor] advisor pane registration failed:', error)
+            return undefined
+          }
+        }
+
         try {
-          ctx.effect(register, 'dsh-advisor: advisor row')
+          ctx.effect(registerEntry, 'dsh-advisor: advisor menu entry')
         } catch (error) {
-          console.error('[dsh-advisor] advisor row effect failed:', error)
+          console.error('[dsh-advisor] advisor entry effect failed:', error)
+        }
+        try {
+          ctx.effect(registerPane, 'dsh-advisor: advisor menu pane')
+        } catch (error) {
+          console.error('[dsh-advisor] advisor pane effect failed:', error)
         }
       }
 
       return { locale, mount }
     })()
-
     /** One Client part, kept in its own scope so its helpers stay private. */
     const heroSwitch = (() => {
       /**
@@ -1119,7 +1215,19 @@ window.__ModuleLoader__.load({
               if (value === null || typeof value !== 'object') return
               // The switch only mirrors the mode flag: which model the session uses is the
               // advisor row's business, and a mode that is on without a model is a valid state.
-              setEnabled(value.enabled === true)
+              const enabledNow = value.enabled === true
+              setEnabled(enabledNow)
+              // Also refresh the entry's synchronous cache, so turning the switch off does not
+              // leave a row that appears on the next open and vanishes a moment later.
+              if (shared.statuses instanceof Map) {
+                const previous = shared.statuses.get(sessionId)
+                shared.statuses.set(sessionId, {
+                  modeOn: enabledNow,
+                  selection: value.selection === undefined
+                    ? (previous === undefined ? null : previous.selection)
+                    : value.selection,
+                })
+              }
             } catch {
               // The Host half may not be mounted yet; the switch stays off.
             }
@@ -2781,6 +2889,12 @@ window.__ModuleLoader__.load({
         const EMPTY_REVIEWS = Object.freeze([])
 
         /**
+         * 按会话缓存最近一次读到的顾问模式与选择。宿主的模型菜单从 pane 返回根页时
+         * 只在 commit 后查一次入口，顾问行必须同步渲染，不能等 Remote 读完。
+         */
+        const advisorStatuses = new Map()
+
+        /**
          * First meaningful line of a text, trimmed for a one-line preview.
          * @param text - the text.
          * @param limit - longest line before it is cut.
@@ -2824,7 +2938,7 @@ window.__ModuleLoader__.load({
           console.warn('[dsh-advisor] react-dom is unavailable; the advisor panel stays inside the header:', error)
         }
 
-        const shared = { React, h: React.createElement, NS, t, advisorState, reviews, portal, preview }
+        const shared = { React, h: React.createElement, NS, t, advisorState, reviews, portal, preview, statuses: advisorStatuses }
         const mountAll = (scope) => {
           for (const part of parts) {
             if (typeof part.mount !== 'function') continue

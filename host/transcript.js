@@ -1,5 +1,5 @@
 /**
- * Serializes a conversation into the content of ONE user message for the advisor model.
+ * Quotes a conversation for the advisor, in steps for reviews or as one string for the tool.
  *
  * The advisor is a second model that reads what the main model did, so the transcript is
  * reference material it must never mistake for instructions. Tool definitions never enter it.
@@ -7,8 +7,7 @@
  * structure it is quoted in.
  *
  * An image becomes a numbered marker when the advisor model reads images and the attachment is
- * inline, and an omitted marker otherwise; the transcript is one string, so that marker is the
- * only trace an image leaves.
+ * inline, and an omitted marker otherwise. The transcript itself contains only text.
  *
  * Over budget the transcript keeps its head and its tail: the task opening (leading
  * system-reminder-only user messages plus the first real user message) and the newest end,
@@ -65,6 +64,12 @@ function tagNameOf(tag) {
  * @returns {{ text: string, omitted: number }} the transcript and how many messages were left out
  */
 export function serializeTranscript(input, options) {
+    const { parts, omitted } = serializeTranscriptParts(input, options);
+    return { text: parts.join('\n\n'), omitted };
+}
+
+/** Keep message boundaries independent of text supplied by the agent or a tool. */
+export function serializeTranscriptParts(input, options) {
     const source = isRecord(input) ? input : {};
     const settings = isRecord(options) ? options : {};
     const messages = Array.isArray(source.messages) ? source.messages.filter(isRecord) : [];
@@ -80,20 +85,28 @@ export function serializeTranscript(input, options) {
     const markerAt = kept.tailStart > kept.headEnd ? kept.headEnd : 0;
 
     const writer = new TranscriptWriter(supportsImages);
+    const parts = [];
     writeOpening(writer, source);
+    let inStep = false;
     for (let index = 0; index < count; index += 1) {
         if (index === markerAt && omitted > 0) {
             writer.line('');
             writer.line(omissionMarker(omitted));
         }
         if (index < kept.headStart || (index >= kept.headEnd && index < kept.tailStart)) continue;
-        writer.line('');
-        writeMessage(writer, messages[index]);
+        const message = messages[index];
+        if (message.role === 'assistant' || (inStep && message.role === 'user')) {
+            parts.push(writer.take());
+            inStep = message.role === 'assistant';
+        } else {
+            writer.line('');
+        }
+        writeMessage(writer, message);
     }
-    writer.line('');
+    parts.push(writer.take());
     writeClosing(writer);
-
-    return { text: writer.finish(), omitted };
+    parts.push(writer.finish());
+    return { parts, omitted };
 }
 
 function writeOpening(writer, input) {
@@ -215,6 +228,12 @@ class TranscriptWriter {
 
     finish() {
         return this.lines.join('\n');
+    }
+
+    take() {
+        const text = this.finish();
+        this.lines = [];
+        return text;
     }
 }
 

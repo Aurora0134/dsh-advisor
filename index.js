@@ -29,14 +29,14 @@ import { parseAdvisorMode, resolveConfig } from './host/config.js';
 import {
     advisorGuidanceSection,
     advisorToolDescription,
-    finalReviewPrompt,
-    midWorkReviewPrompt,
+    reviewStage,
+    reviewSystemPrompt,
     toolSystemPrompt,
     wrapAdvice,
 } from './host/prompts.js';
 import { resultTextForModel, settleError } from './host/settlement.js';
 import { createAdvisorState } from './host/state-store.js';
-import { serializeTranscript } from './host/transcript.js';
+import { serializeTranscript, serializeTranscriptParts } from './host/transcript.js';
 
 /** Loader row id and plugin name. */
 export const name = 'dsh-advisor';
@@ -386,7 +386,7 @@ async function adviseNow(ctx, logger, state, exec) {
                     model: route.model,
                     effort: advisor.effort,
                     system: toolSystemPrompt(false),
-                    messages: [advisorMessage(transcriptOf(agent.session))],
+                    messages: [advisorMessage(serializeTranscript(transcriptInput(agent.session)).text)],
                     sessionId,
                     signal: combined.signal,
                     supportsImages: false,
@@ -694,8 +694,8 @@ async function runReview(ctx, logger, state, agent, kind, signal, options = {}) 
                 provider: route.provider,
                 model: route.model,
                 effort: advisor.effort,
-                system: kind === 'final' ? finalReviewPrompt(false) : midWorkReviewPrompt(false),
-                messages: [advisorMessage(transcriptOf(agent.session))],
+                system: reviewSystemPrompt(false),
+                messages: reviewMessages(agent.session, kind),
                 sessionId,
                 signal,
                 supportsImages: false,
@@ -1526,17 +1526,19 @@ function loadRemoteError() {
 
 // --- session reads ---------------------------------------------------------------------------
 
-/** The advisor request's single user message: the transcript, nothing else. */
+/** All transcript parts remain quoted user content, including the agent's own output. */
 function advisorMessage(text) {
     return { role: 'user', content: [{ type: 'text', text }] };
 }
 
-/** The session as the advisor sees it: one transcript string. */
-function transcriptOf(session) {
-    return serializeTranscript(
-        { messages: transcriptMessagesOf(session), systemPrompt: systemPromptOf(session), canAskUser: false },
-        { supportsImages: false },
-    ).text;
+function reviewMessages(session, kind) {
+    const { parts } = serializeTranscriptParts(transcriptInput(session));
+    parts[parts.length - 1] += '\n\n' + reviewStage(kind);
+    return parts.map(advisorMessage);
+}
+
+function transcriptInput(session) {
+    return { messages: transcriptMessagesOf(session), systemPrompt: systemPromptOf(session), canAskUser: false };
 }
 
 /**

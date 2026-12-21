@@ -4,7 +4,7 @@
  * The advisor is a gain, not a dependency. Nothing here throws: a timeout, a cancellation, a
  * provider failure and a malformed answer all become a Settlement from settlement.js, and the
  * caller decides what the main model gets to read. The call is deliberately plain: one system
- * prompt, one user message holding the transcript, no tools, no session write.
+ * prompt, quoted transcript in user messages, no tools, no session write.
  *
  * The transcript itself is built by transcript.js and the wording by prompts.js; this module only
  * carries them across the LLM runtime, which keeps the two halves independently testable.

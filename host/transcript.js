@@ -396,6 +396,8 @@ function escapeInline(value) {
 }
 
 function stringifyArguments(value) {
+    // DSH already stores tool-call arguments as JSON text.
+    if (typeof value === 'string') return value;
     try {
         return JSON.stringify(value ?? {}) ?? '{}';
     } catch {
